@@ -30,6 +30,9 @@ public final class InfusionService {
             return false;
         }
 
+        if (MedicalActionGuard.isBusy(actor.getUUID()) || TreatmentService.hasSelection(actor.getUUID())) {
+            return false;
+        }
         Item requiredItem = requiredItem(type);
         if (requiredItem == null || !hasItem(actor, requiredItem)) {
             actor.displayClientMessage(

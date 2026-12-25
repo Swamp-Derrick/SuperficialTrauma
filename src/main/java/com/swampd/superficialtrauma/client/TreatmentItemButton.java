@@ -60,28 +60,15 @@ final class TreatmentItemButton extends AbstractButton {
         graphics.enableScissor(clipLeft, clipTop, clipRight, clipBottom);
         int x = getX();
         int y = getY();
-        int border = !active
-                ? 0xFF68717F
-                : removal
-                        ? (isHoveredOrFocused() ? 0xFFFF9B9B : 0xFFE06C75)
-                        : (isHoveredOrFocused() ? 0xFFE3B866 : 0xFF68717F);
-        int background = !active
-                ? 0xFF292D33
-                : removal ? 0xFF5A2529 : 0xFF35453A;
-        graphics.fill(x, y, x + width, y + height, background);
-        graphics.fill(x, y, x + width, y + 1, border);
-        graphics.fill(x, y + height - 1, x + width, y + height, border);
-        graphics.fill(x, y, x + 1, y + height, border);
-        graphics.fill(x + width - 1, y, x + width, y + height, border);
-
+        TraumaUi.actionSlot(graphics, x, y, active, isHoveredOrFocused(), removal);
         ItemStack icon = new ItemStack(treatmentType.requiredItem());
         if (!active) {
-            RenderSystem.setShaderColor(0.45F, 0.45F, 0.45F, 1.0F);
+            RenderSystem.setShaderColor(0.72F, 0.77F, 0.82F, 1.0F);
         }
         graphics.renderItem(icon, x + 3, y + 3);
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
         if (!active) {
-            graphics.fill(x + 2, y + 2, x + 20, y + 20, 0x66000000);
+            graphics.fill(x + 2, y + 2, x + 20, y + 20, 0x5411202B);
         }
         graphics.disableScissor();
     }

@@ -1,6 +1,7 @@
 package com.swampd.superficialtrauma.client;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
@@ -38,64 +39,51 @@ public final class ClientDownedOverlay {
 
         float textProgress = Mth.clamp((progress - 0.65F) / 0.35F, 0.0F, 1.0F);
         int textAlpha = Mth.clamp(Math.round(255.0F * textProgress), 4, 255);
-        int primaryColor = textAlpha << 24 | 0x00E8E8E8;
-        int secondaryColor = textAlpha << 24 | 0x00A8A8A8;
-        int warningColor = textAlpha << 24 | 0x00D8A84E;
-        int centerY = height / 2;
         var state = ClientBodyState.snapshot();
         long gameTime = minecraft.level == null ? 0L : minecraft.level.getGameTime();
-
-        graphics.drawCenteredString(
-                minecraft.font,
-                Component.translatable("screen.superficialtrauma.downed.title"),
-                width / 2,
-                centerY - 28,
-                primaryColor
-        );
-        graphics.drawCenteredString(
-                minecraft.font,
-                secondaryStatus(state),
-                width / 2,
-                centerY - 12,
-                secondaryColor
-        );
-        graphics.drawCenteredString(
-                minecraft.font,
-                Component.translatable(
-                        "screen.superficialtrauma.downed.total_countdown",
-                        String.format(
-                                Locale.ROOT,
-                                "%.1f",
-                                state.totalDownedDangerRemainingTicks(gameTime) / 20.0F
-                        )
-                ),
-                width / 2,
-                centerY + 4,
-                secondaryColor
-        );
-        if (giveUpEligible(state.lifeState())) {
+        int signal = switch (state.lifeState()) {
+            case CARDIAC_ARREST, VENTRICULAR_FIBRILLATION, BRAIN_DEAD -> TraumaUi.RED;
+            case AWAKENING, ACTIVE -> TraumaUi.ACCENT;
+            case INCAPACITATED -> TraumaUi.GOLD;
+        };
+        Component title = Component.translatable("screen.superficialtrauma.downed.title");
+        Component status = secondaryStatus(state);
+        Component countdown = Component.translatable("screen.superficialtrauma.downed.total_countdown",
+                String.format(Locale.ROOT, "%.1f", state.totalDownedDangerRemainingTicks(gameTime) / 20.0F));
+        boolean canGiveUp = giveUpEligible(state.lifeState());
+        Font font = minecraft.font;
+        int centerX = width / 2;
+        int centerY = height / 2 - 2;
+        int contentWidth = Math.max(font.width(countdown), Math.max(font.width(title), font.width(status)));
+        int cardWidth = Math.max(1, Math.min(width - 16, Math.max(178, contentWidth + 40)));
+        int left = centerX - cardWidth / 2;
+        int right = left + cardWidth;
+        int top = centerY - 37;
+        int bottom = centerY + 20;
+        // Fade the medical card together with its lettering.
+        TraumaUi.cut(graphics, left, top, cardWidth, bottom - top, 3, tint(TraumaUi.PANEL, textAlpha));
+        graphics.fill(left + 3, top, right - 3, top + 1, tint(TraumaUi.LINE, textAlpha));
+        graphics.fill(left + 3, top, left + 24, top + 1, tint(signal, textAlpha));
+        TraumaUi.cross(graphics, left + 9, top + 8, 7, tint(signal, textAlpha));
+        TraumaUi.center(graphics, font, title, left + 20, top + 8, cardWidth - 40, tint(TraumaUi.TEXT, textAlpha));
+        TraumaUi.center(graphics, font, status, left + 10, top + 22, cardWidth - 20, tint(signal, textAlpha));
+        graphics.fill(left + 8, top + 36, right - 8, top + 37, tint(TraumaUi.LINE, textAlpha));
+        TraumaUi.center(graphics, font, countdown, left + 9, top + 42, cardWidth - 18, tint(TraumaUi.TEXT, textAlpha));
+        if (canGiveUp) {
             Component giveUpText = ClientGiveUpState.isActive()
-                    ? Component.translatable(
-                            "screen.superficialtrauma.downed.give_up_progress",
-                            String.format(Locale.ROOT, "%.1f", ClientGiveUpState.remainingSeconds())
-                    )
+                    ? Component.translatable("screen.superficialtrauma.downed.give_up_progress",
+                            String.format(Locale.ROOT, "%.1f", ClientGiveUpState.remainingSeconds()))
                     : Component.translatable("screen.superficialtrauma.downed.give_up_hint");
-            graphics.drawCenteredString(
-                    minecraft.font,
-                    giveUpText,
-                    width / 2,
-                    centerY + 20,
-                    warningColor
-            );
+            TraumaUi.center(graphics, font, giveUpText, 8, bottom + 7, width - 16,
+                    tint(ClientGiveUpState.isActive() ? TraumaUi.GOLD : TraumaUi.MUTED, textAlpha));
         }
-        graphics.drawCenteredString(
-                minecraft.font,
-                Component.translatable("screen.superficialtrauma.downed.health_hint"),
-                width / 2,
-                height - 28,
-                secondaryColor
-        );
+        TraumaUi.center(graphics, font, Component.translatable("screen.superficialtrauma.downed.health_hint"),
+                8, height - 28, width - 16, tint(TraumaUi.MUTED, textAlpha));
         graphics.pose().popPose();
+    }
+
+    private static int tint(int color, int alpha) {
+        return (alpha << 24) | (color & 0xFFFFFF);
     }
 
     public static boolean isVisible() {

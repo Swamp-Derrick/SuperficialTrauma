@@ -2,6 +2,7 @@ package com.swampd.superficialtrauma.client;
 
 import com.swampd.superficialtrauma.SuperficialTrauma;
 import com.swampd.superficialtrauma.common.body.DownedGeometry;
+import com.swampd.superficialtrauma.common.body.DownedOrientation;
 import com.swampd.superficialtrauma.common.body.DownedPoseSnapshot;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
@@ -56,6 +57,8 @@ public final class ClientDownedHitbox {
     }
 
     private static void apply(Player player, DownedPoseSnapshot snapshot) {
+        // RemotePlayer can receive/interpolate vanilla head packets independently from the downed-pose packet.
+        DownedOrientation.apply(player, snapshot);
         if (Math.abs(player.getBbWidth() - DownedGeometry.BODY_WIDTH) > DIMENSION_EPSILON
                 || Math.abs(player.getBbHeight() - DownedGeometry.BODY_HEIGHT) > DIMENSION_EPSILON
                 || Math.abs(player.getEyeHeight() - DownedGeometry.EYE_HEIGHT) > DIMENSION_EPSILON) {

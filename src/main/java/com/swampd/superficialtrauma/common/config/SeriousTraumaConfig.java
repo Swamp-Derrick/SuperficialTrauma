@@ -13,7 +13,8 @@ public final class SeriousTraumaConfig {
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         ENABLED = builder.comment(
-                "Experimental head/chest bullet trauma and a 50% brain-death roll for downing head damage >5.",
+                "Experimental head/chest bullet trauma and downing-headshot brain-death rolls.",
+                "Default roll: 50% for penetrating head damage >5; tune in superficialtrauma-balance-server.toml.",
                 "Production default: false. Development builds default to true for testing.",
                 "False clears serious conditions/pools and disables brain-death rolls, not armor penetration or wound locations.",
                 "Enables functional open pneumothorax and concussion. Packing instability remains active regardless."

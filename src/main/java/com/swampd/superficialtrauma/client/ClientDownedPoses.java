@@ -31,11 +31,12 @@ public final class ClientDownedPoses {
                 TRANSITION_STARTED_NANOS.put(playerEntityId, System.nanoTime());
             }
         }
-        ClientDownedHitbox.onPoseChanged(playerEntityId);
-        ClientDownedInput.onPoseChanged(playerEntityId);
         if (transitionChanged) {
+            // Capture the viewpoint before the model is aligned to its fixed pose.
             ClientDownedCamera.onPoseChanged(playerEntityId);
         }
+        ClientDownedHitbox.onPoseChanged(playerEntityId);
+        ClientDownedInput.onPoseChanged(playerEntityId);
     }
 
     public static float transitionProgress(int playerEntityId) {

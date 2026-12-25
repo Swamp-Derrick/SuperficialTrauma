@@ -11,13 +11,7 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
 public final class DefibrillatorStationScreen extends AbstractContainerScreen<DefibrillatorStationMenu> {
-    private static final int PANEL_COLOR = 0xF0181D24;
-    private static final int PANEL_BORDER_COLOR = 0xFF76808E;
-    private static final int SLOT_COLOR = 0xFF27333B;
-    private static final int SLOT_BORDER_COLOR = 0xFF66717E;
-    private static final int BAR_BACKGROUND = 0xFF182126;
-    private static final int BAR_CHARGE = 0xFF54D97B;
-    private static final int BAR_WIDTH = 50;
+    private static final int BAR_WIDTH = 48;
     private static final float ENERGY_TEXT_SCALE = 0.75F;
 
     public DefibrillatorStationScreen(
@@ -28,7 +22,7 @@ public final class DefibrillatorStationScreen extends AbstractContainerScreen<De
         super(menu, playerInventory, title);
         imageWidth = 176;
         imageHeight = 176;
-        titleLabelX = 8;
+        titleLabelX = 21;
         titleLabelY = 6;
         inventoryLabelX = 8;
         inventoryLabelY = 82;
@@ -42,37 +36,40 @@ public final class DefibrillatorStationScreen extends AbstractContainerScreen<De
 
     @Override
     protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
-        graphics.fill(leftPos, topPos, leftPos + imageWidth, topPos + imageHeight, PANEL_COLOR);
-        drawBorder(graphics, leftPos, topPos, imageWidth, imageHeight, PANEL_BORDER_COLOR);
+        TraumaUi.frame(graphics, leftPos, topPos, imageWidth, imageHeight);
+        TraumaUi.cross(graphics, leftPos + 8, topPos + 6, 8, TraumaUi.ACCENT);
+        graphics.hLine(leftPos + 7, leftPos + imageWidth - 8, topPos + 17, TraumaUi.LINE);
+        for (int index = 0; index < DefibrillatorStationBlockEntity.SLOT_COUNT; index++) {
+            Slot bay = menu.getSlot(index);
+            int center = leftPos + bay.x + 8;
+            TraumaUi.surface(graphics, center - 26, topPos + 21, 52, 52);
+            renderEnergyBar(graphics, index, center - BAR_WIDTH / 2, topPos + 60);
+        }
+        TraumaUi.surface(graphics, leftPos + 4, topPos + 78, imageWidth - 8, 94);
 
         for (int slotIndex = 0; slotIndex < menu.slots.size(); slotIndex++) {
             Slot slot = menu.slots.get(slotIndex);
             int slotLeft = leftPos + slot.x - 1;
             int slotTop = topPos + slot.y - 1;
-            graphics.fill(slotLeft, slotTop, slotLeft + 18, slotTop + 18, SLOT_COLOR);
-            drawBorder(graphics, slotLeft, slotTop, 18, 18, SLOT_BORDER_COLOR);
+            TraumaUi.slot(graphics, slotLeft, slotTop, 18, 18,
+                    isHovering(slot.x, slot.y, 16, 16, mouseX, mouseY));
         }
 
-        renderEnergyBar(graphics, 0, leftPos + 36, topPos + 55);
-        renderEnergyBar(graphics, 1, leftPos + 90, topPos + 55);
-        graphics.hLine(leftPos + 7, leftPos + imageWidth - 8, topPos + 78, PANEL_BORDER_COLOR);
     }
 
     private void renderEnergyBar(GuiGraphics graphics, int slotIndex, int x, int y) {
         ItemStack stack = menu.getSlot(slotIndex).getItem();
         int energy = stack.isEmpty() ? 0 : DefibrillatorItem.getEnergy(stack);
-        int filled = Math.round(BAR_WIDTH * energy / (float) DefibrillatorItem.MAX_ENERGY);
-        graphics.fill(x, y, x + BAR_WIDTH, y + 6, BAR_BACKGROUND);
-        if (filled > 0) {
-            graphics.fill(x, y, x + filled, y + 6, BAR_CHARGE);
-        }
-        drawBorder(graphics, x, y, BAR_WIDTH, 6, SLOT_BORDER_COLOR);
+        TraumaUi.bar(graphics, x, y, BAR_WIDTH, 5, (double) energy / DefibrillatorItem.MAX_ENERGY,
+                energy == DefibrillatorItem.MAX_ENERGY ? TraumaUi.ACCENT : TraumaUi.GOLD);
     }
 
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
-        graphics.drawString(font, title, titleLabelX, titleLabelY, 0xE7ECF2, false);
-        graphics.drawString(font, playerInventoryTitle, inventoryLabelX, inventoryLabelY, 0xC8D0DA, false);
+        TraumaUi.label(graphics, font, title, titleLabelX, titleLabelY,
+                imageWidth - titleLabelX - 7, TraumaUi.TEXT);
+        TraumaUi.label(graphics, font, playerInventoryTitle, inventoryLabelX, inventoryLabelY,
+                imageWidth - inventoryLabelX - 7, TraumaUi.MUTED);
 
         for (int slotIndex = 0; slotIndex < DefibrillatorStationBlockEntity.SLOT_COUNT; slotIndex++) {
             ItemStack stack = menu.getSlot(slotIndex).getItem();
@@ -83,8 +80,8 @@ public final class DefibrillatorStationScreen extends AbstractContainerScreen<De
                             DefibrillatorItem.getEnergy(stack),
                             DefibrillatorItem.MAX_ENERGY
             );
-            int centerX = slotIndex == 0 ? 61 : 115;
-            drawScaledCenteredString(graphics, energyText, centerX, 20, 0xC8D0DA);
+            int centerX = menu.getSlot(slotIndex).x + 8;
+            drawScaledCenteredString(graphics, energyText, centerX, 51, stack.isEmpty() ? TraumaUi.MUTED : TraumaUi.TEXT);
         }
     }
 
@@ -97,22 +94,10 @@ public final class DefibrillatorStationScreen extends AbstractContainerScreen<De
     ) {
         graphics.pose().pushPose();
         graphics.pose().translate(centerX, y, 0.0F);
-        graphics.pose().scale(ENERGY_TEXT_SCALE, ENERGY_TEXT_SCALE, 1.0F);
+        float scale = Math.min(ENERGY_TEXT_SCALE, BAR_WIDTH / (float) Math.max(1, font.width(text)));
+        graphics.pose().scale(scale, scale, 1.0F);
         graphics.drawString(font, text, -font.width(text) / 2, 0, color, false);
         graphics.pose().popPose();
     }
 
-    private static void drawBorder(
-            GuiGraphics graphics,
-            int x,
-            int y,
-            int width,
-            int height,
-            int color
-    ) {
-        graphics.hLine(x, x + width - 1, y, color);
-        graphics.hLine(x, x + width - 1, y + height - 1, color);
-        graphics.vLine(x, y, y + height - 1, color);
-        graphics.vLine(x + width - 1, y, y + height - 1, color);
-    }
 }

@@ -1,5 +1,7 @@
 package com.swampd.superficialtrauma.common.damage;
 
+import com.swampd.superficialtrauma.common.config.BalanceConfig;
+
 import com.swampd.superficialtrauma.common.wound.WoundType;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.DamageTypeTags;
@@ -14,8 +16,8 @@ import net.minecraft.world.item.ItemStack;
 
 /** ST wound routing only. Never changes vanilla damage, enchantments or equipment durability. */
 public final class ArmorPenetration {
-    public static final double STRONG_ARMOR_RATING = 10.0;
-    public static final double CLOSE_SHOTGUN_DISTANCE = 3.0;
+    public static double strongArmorRating() { return BalanceConfig.number(BalanceConfig.STRONG_ARMOR_RATING); }
+    public static double closeShotgunDistance() { return BalanceConfig.number(BalanceConfig.SHOTGUN_CLOSE_DISTANCE); }
 
     private ArmorPenetration() { }
 
@@ -26,30 +28,32 @@ public final class ArmorPenetration {
 
     public static double bulletPower(WoundType type, double distance) {
         return switch (type) {
-            case GUNSHOT_LOW_VELOCITY -> 5;
-            case GUNSHOT_HIGH_VELOCITY -> 13;
-            case GUNSHOT_SHOTGUN -> distance >= 0 && distance <= CLOSE_SHOTGUN_DISTANCE ? 8 : 5;
+            case GUNSHOT_LOW_VELOCITY -> BalanceConfig.number(BalanceConfig.LOW_VELOCITY_POWER);
+            case GUNSHOT_HIGH_VELOCITY -> BalanceConfig.number(BalanceConfig.HIGH_VELOCITY_POWER);
+            case GUNSHOT_SHOTGUN -> BalanceConfig.number(distance >= 0 && distance <= closeShotgunDistance()
+                    ? BalanceConfig.SHOTGUN_CLOSE_POWER : BalanceConfig.SHOTGUN_FAR_POWER);
             default -> throw new IllegalArgumentException("Not a gunshot: " + type);
         };
     }
 
     public static WoundType bulletWound(DamageKind kind) {
         return switch (kind) {
-            case CGM_LOW_VELOCITY -> WoundType.GUNSHOT_LOW_VELOCITY;
-            case CGM_HIGH_VELOCITY -> WoundType.GUNSHOT_HIGH_VELOCITY;
-            case CGM_SHOTGUN -> WoundType.GUNSHOT_SHOTGUN;
+            case CGM_LOW_VELOCITY, TACZ_LOW_VELOCITY -> WoundType.GUNSHOT_LOW_VELOCITY;
+            case CGM_HIGH_VELOCITY, TACZ_HIGH_VELOCITY -> WoundType.GUNSHOT_HIGH_VELOCITY;
+            case CGM_SHOTGUN, TACZ_SHOTGUN -> WoundType.GUNSHOT_SHOTGUN;
             default -> null;
         };
     }
 
     public static double projectilePower(DamageSource source) {
-        if (source.is(DamageTypes.TRIDENT)) return 7;
-        if (source.is(DamageTypes.ARROW)) return 4;
-        return 2;
+        if (source.is(DamageTypes.TRIDENT)) return BalanceConfig.number(BalanceConfig.TRIDENT_POWER);
+        if (source.is(DamageTypes.ARROW)) return BalanceConfig.number(BalanceConfig.ARROW_POWER);
+        return BalanceConfig.number(BalanceConfig.OTHER_PROJECTILE_POWER);
     }
 
     public static double meleePower(float preArmorDamage) {
-        return Float.isFinite(preArmorDamage) ? Math.max(0, preArmorDamage) * 0.8 : 0;
+        return Float.isFinite(preArmorDamage)
+                ? Math.max(0, preArmorDamage) * BalanceConfig.number(BalanceConfig.MELEE_POWER_FACTOR) : 0;
     }
 
     public static DamageClassification routeNonBullet(DamageClassification original, DamageSource source,

@@ -11,12 +11,8 @@ import org.joml.Matrix4f;
 
 /** Identical timing ring and failure feedback for every medical action screen. */
 public final class TimingQteRenderer {
-    private static final int BORDER_COLOR = 0xFF76808E;
-    private static final int TEXT_COLOR = 0xFFE7ECF2;
-    private static final int SUCCESS_COLOR = 0xFF7DDC9A;
-    private static final int QTE_TRACK_COLOR = 0xFF59626E;
-    private static final int QTE_PERFECT_COLOR = 0xFFFFC94D;
-    private static final int QTE_CURSOR_COLOR = 0xFFFFFFFF;
+    private static final int QTE_TRACK_COLOR = 0xFF405760;
+    private static final int NEEDLE_COLOR = 0xFFFFF9ED;
     private static final int QTE_SEGMENTS = 96;
 
     private TimingQteRenderer() { }
@@ -39,37 +35,18 @@ public final class TimingQteRenderer {
         int boxHalfHeight = radius + 30;
         int centerX = width / 2;
         int centerY = height / 2 + 4;
-        graphics.fill(
-                centerX - boxHalfWidth,
-                centerY - boxHalfHeight,
-                centerX + boxHalfWidth,
-                centerY + boxHalfHeight,
-                0xF0181D23
-        );
-        drawPanelBorder(
-                graphics,
-                centerX - boxHalfWidth,
-                centerY - boxHalfHeight,
-                boxHalfWidth * 2,
-                boxHalfHeight * 2
-        );
+        TraumaUi.frame(graphics, centerX - boxHalfWidth, centerY - boxHalfHeight,
+                boxHalfWidth * 2, boxHalfHeight * 2);
+        drawQteRing(graphics, centerX, centerY, radius, qte, progress);
 
-        drawQteRing(graphics, centerX, centerY, radius, qte);
-
-        double cursorAngle = -Math.PI / 2.0D + progress * Math.PI * 2.0D;
-        for (int step = -10; step <= 8; step += 2) {
-            int cursorX = centerX + (int) Math.round(Math.cos(cursorAngle) * (radius + step));
-            int cursorY = centerY + (int) Math.round(Math.sin(cursorAngle) * (radius + step));
-            graphics.fill(cursorX - 1, cursorY - 1, cursorX + 2, cursorY + 2, QTE_CURSOR_COLOR);
-        }
-
-        graphics.drawCenteredString(
-                font,
-                Component.translatable("screen.superficialtrauma.qte.space"),
-                centerX,
-                centerY - font.lineHeight / 2,
-                TEXT_COLOR
-        );
+        Component prompt = Component.translatable("screen.superficialtrauma.qte.space");
+        int keyWidth = Math.min(radius * 2 - 22, Math.max(35, font.width(prompt) + 12));
+        int keyHeight = font.lineHeight + 10;
+        int keyLeft = centerX - keyWidth / 2;
+        int keyTop = centerY - keyHeight / 2;
+        TraumaUi.tile(graphics, keyLeft, keyTop, keyWidth, keyHeight, false, false);
+        TraumaUi.center(graphics, font, prompt, keyLeft + 4, centerY - font.lineHeight / 2,
+                keyWidth - 8, TraumaUi.TEXT);
     }
 
     private static void renderQteFailureFlash(GuiGraphics graphics, int width, int height) {
@@ -94,29 +71,48 @@ public final class TimingQteRenderer {
             int centerX,
             int centerY,
             int radius,
-            TimingQteSnapshot qte
+            TimingQteSnapshot qte,
+            float progress
     ) {
         // Exact arc boundaries: square dots used to protrude into the early-failure zone.
         graphics.flush();
         VertexConsumer vertices = graphics.bufferSource().getBuffer(RenderType.gui());
         Matrix4f pose = graphics.pose().last().pose();
-        arc(vertices, pose, centerX, centerY, radius, 0, qte.perfectStart(), QTE_TRACK_COLOR);
-        arc(vertices, pose, centerX, centerY, radius, qte.perfectStart(), qte.normalStart(), QTE_PERFECT_COLOR);
-        arc(vertices, pose, centerX, centerY, radius, qte.normalStart(), qte.successEnd(), SUCCESS_COLOR);
-        arc(vertices, pose, centerX, centerY, radius, qte.successEnd(), 1, QTE_TRACK_COLOR);
+        arc(vertices, pose, centerX, centerY, 0, radius + 14, 0, 1, TraumaUi.PANEL);
+        arc(vertices, pose, centerX, centerY, radius - 9, radius - 8, 0, 1, TraumaUi.LINE);
+        for (int tick = 0; tick < 32; tick++) {
+            boolean quarter = tick % 8 == 0;
+            double angle = -Math.PI / 2 + tick * Math.PI / 16;
+            spoke(vertices, pose, centerX, centerY, radius + 7, radius + (quarter ? 12 : 9),
+                    angle, quarter ? 0.9F : 0.55F, quarter ? TraumaUi.MUTED : TraumaUi.LINE);
+        }
+        int inner = radius - 2;
+        int outer = radius + 3;
+        // All windows are relative to the previous hit. Angles beyond one turn wrap naturally.
+        float origin = ClientTimingQteState.origin();
+        float perfect = origin + qte.perfectStart();
+        float normal = origin + qte.normalStart();
+        float end = origin + qte.successEnd();
+        arc(vertices, pose, centerX, centerY, inner, outer, origin, perfect, QTE_TRACK_COLOR);
+        arc(vertices, pose, centerX, centerY, inner, outer, perfect, normal, TraumaUi.GOLD);
+        arc(vertices, pose, centerX, centerY, inner, outer, normal, end, TraumaUi.ACCENT);
+        arc(vertices, pose, centerX, centerY, inner, outer, end, origin + 1, QTE_TRACK_COLOR);
+        double cursorAngle = -Math.PI / 2 + (origin + progress) * Math.PI * 2;
+        spoke(vertices, pose, centerX, centerY, radius - 11, radius + 9, cursorAngle, 2.0F, TraumaUi.BG);
+        spoke(vertices, pose, centerX, centerY, radius - 10, radius + 8, cursorAngle, 1.0F, NEEDLE_COLOR);
         graphics.flush();
     }
 
-    private static void arc(VertexConsumer vertices, Matrix4f pose, int x, int y, int radius,
+    private static void arc(VertexConsumer vertices, Matrix4f pose, int x, int y, int inner, int outer,
                             float start, float end, int color) {
         int segments = Math.max(1, (int) Math.ceil((end - start) * QTE_SEGMENTS));
         for (int i = 0; i < segments; i++) {
             double a = -Math.PI / 2 + (start + (end - start) * i / segments) * Math.PI * 2;
             double b = -Math.PI / 2 + (start + (end - start) * (i + 1) / segments) * Math.PI * 2;
-            vertex(vertices, pose, x, y, radius - 2, a, color);
-            vertex(vertices, pose, x, y, radius - 2, b, color);
-            vertex(vertices, pose, x, y, radius + 3, b, color);
-            vertex(vertices, pose, x, y, radius + 3, a, color);
+            vertex(vertices, pose, x, y, inner, a, color);
+            vertex(vertices, pose, x, y, inner, b, color);
+            vertex(vertices, pose, x, y, outer, b, color);
+            vertex(vertices, pose, x, y, outer, a, color);
         }
     }
 
@@ -126,11 +122,16 @@ public final class TimingQteRenderer {
                 y + (float) Math.sin(angle) * radius, 0).setColor(color);
     }
 
-    private static void drawPanelBorder(GuiGraphics graphics, int x, int y, int width, int height) {
-        graphics.hLine(x, x + width - 1, y, BORDER_COLOR);
-        graphics.hLine(x, x + width - 1, y + height - 1, BORDER_COLOR);
-        graphics.vLine(x, y, y + height - 1, BORDER_COLOR);
-        graphics.vLine(x + width - 1, y, y + height - 1, BORDER_COLOR);
+    private static void spoke(VertexConsumer vertices, Matrix4f pose, int x, int y, int inner, int outer,
+                              double angle, float halfWidth, int color) {
+        float dx = (float) Math.cos(angle);
+        float dy = (float) Math.sin(angle);
+        float tx = -dy * halfWidth;
+        float ty = dx * halfWidth;
+        vertices.addVertex(pose, x + dx * inner - tx, y + dy * inner - ty, 0).setColor(color);
+        vertices.addVertex(pose, x + dx * inner + tx, y + dy * inner + ty, 0).setColor(color);
+        vertices.addVertex(pose, x + dx * outer + tx, y + dy * outer + ty, 0).setColor(color);
+        vertices.addVertex(pose, x + dx * outer - tx, y + dy * outer - ty, 0).setColor(color);
     }
 
 }

@@ -27,7 +27,7 @@ public final class ClientDownedCamera {
     @SubscribeEvent
     public static void onCameraAngles(ViewportEvent.ComputeCameraAngles event) {
         Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.player == null || !minecraft.options.getCameraType().isFirstPerson()) {
+        if (minecraft.player == null) {
             resetIfActive();
             return;
         }
@@ -37,15 +37,20 @@ public final class ClientDownedCamera {
             resetIfActive();
             return;
         }
-        if (snapshot.fallDirection() == DownedFallDirection.FADE_ONLY
-                || snapshot.posture().usesFadeOnlyTransition()) {
-            return;
-        }
+        if (!minecraft.options.getCameraType().isFirstPerson()) return;
 
         if (activeDownedGameTime != snapshot.downedGameTime()) {
             activeDownedGameTime = snapshot.downedGameTime();
             startingYaw = event.getYaw();
             startingPitch = event.getPitch();
+        }
+
+        if (snapshot.fallDirection() == DownedFallDirection.FADE_ONLY
+                || snapshot.posture().usesFadeOnlyTransition()) {
+            // No artificial fall animation, and no abrupt pitch reset for swimmers/crawlers.
+            event.setYaw(snapshot.bodyYaw());
+            event.setPitch(startingPitch);
+            return;
         }
 
         float transitionProgress = ClientDownedPoses.transitionProgress(minecraft.player.getId());
@@ -78,7 +83,14 @@ public final class ClientDownedCamera {
     public static void onPoseChanged(int playerEntityId) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player != null && minecraft.player.getId() == playerEntityId) {
-            reset();
+            var snapshot = ClientDownedPoses.get(playerEntityId).orElse(null);
+            if (snapshot == null) {
+                reset();
+            } else {
+                activeDownedGameTime = snapshot.downedGameTime();
+                startingYaw = minecraft.player.getYRot();
+                startingPitch = minecraft.player.getXRot();
+            }
         }
     }
 

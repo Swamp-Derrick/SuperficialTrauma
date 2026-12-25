@@ -1,5 +1,7 @@
 package com.swampd.superficialtrauma.common.wound;
 
+import com.swampd.superficialtrauma.common.config.BalanceConfig;
+
 import com.swampd.superficialtrauma.common.damage.GunshotRegion;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -926,7 +928,7 @@ public final class WoundInstance {
 
         long completedPulses = 1L + (gameTime - nextBleedingGameTime) / intervalTicks;
         nextBleedingGameTime += completedPulses * intervalTicks;
-        return completedPulses * bleedingDamagePerPulseFor(effectiveLevel);
+        return BalanceConfig.bleedingDamage(completedPulses * bleedingDamagePerPulseFor(effectiveLevel));
     }
 
     public boolean expireTransientTags(long gameTime) {
@@ -1079,7 +1081,7 @@ public final class WoundInstance {
             return false;
         }
 
-        float healingAmount = baseHealingPerSecond(moving) * elapsedSeconds;
+        float healingAmount = BalanceConfig.woundRecovery(baseHealingPerSecond(moving)) * elapsedSeconds;
         if (healingAmount <= 0.0F) {
             return false;
         }
@@ -1149,6 +1151,8 @@ public final class WoundInstance {
             boolean fragmentationEligible,
             boolean closeRangeShot
     ) {
+        // Keep raw accumulated damage in saves/history; apply tuning exactly once at classification.
+        accumulatedDamage = BalanceConfig.traumaDamage(accumulatedDamage);
         return switch (type) {
             case BLUNT -> thresholdSeverity(accumulatedDamage, 1.5F, 4.0F, 13.0F);
             case SHARP -> thresholdSeverity(accumulatedDamage, 0.5F, 5.0F, 15.0F);

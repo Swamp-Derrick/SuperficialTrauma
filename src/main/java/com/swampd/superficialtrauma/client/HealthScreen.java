@@ -22,8 +22,9 @@ import com.swampd.superficialtrauma.common.wound.WoundCovering;
 import com.swampd.superficialtrauma.common.wound.WoundInstance;
 import com.swampd.superficialtrauma.common.wound.WoundTag;
 import com.swampd.superficialtrauma.network.ModNetworking;
+import com.swampd.superficialtrauma.network.packet.TreatmentAccessS2CPacket;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -38,30 +39,30 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 public final class HealthScreen extends Screen {
-    private static final int BACKGROUND_COLOR = 0xF0181C22;
-    private static final int COLUMN_COLOR = 0xD9242932;
-    private static final int BORDER_COLOR = 0xFF68717F;
-    private static final int TITLE_COLOR = 0xFFE8EDF2;
-    private static final int TEXT_COLOR = 0xFFD4DAE1;
-    private static final int MUTED_COLOR = 0xFF98A2AD;
-    private static final int GOOD_COLOR = 0xFF83C991;
-    private static final int WARN_COLOR = 0xFFE3B866;
-    private static final int DANGER_COLOR = 0xFFE06C75;
+    private static final int MAX_PANEL_WIDTH = 510;
+    private static final int TITLE_COLOR = TraumaUi.TEXT;
+    private static final int TEXT_COLOR = 0xFFDFEAE8;
+    private static final int MUTED_COLOR = TraumaUi.MUTED;
+    private static final int GOOD_COLOR = TraumaUi.ACCENT;
+    private static final int WARN_COLOR = TraumaUi.GOLD;
+    private static final int DANGER_COLOR = TraumaUi.RED;
     private static final int MINIMUM_WOUND_ROW_HEIGHT = 43;
-    private static final int RESPIRATORY_DISTRESS_ROW_HEIGHT = 43;
-    private static final int ORGANOPHOSPHATE_POISONING_ROW_HEIGHT = 43;
+    private static final int RESPIRATORY_DISTRESS_ROW_HEIGHT = 22;
+    private static final int ORGANOPHOSPHATE_POISONING_ROW_HEIGHT = 34;
     private static final int SERIOUS_TRAUMA_ROW_HEIGHT = 22;
     private static final int TREATMENT_BUTTON_SIZE = 22;
     private static final int TREATMENT_BUTTON_STEP = 25;
-    private static final int TREATMENT_BUTTON_TOP = 9;
     private static final int WOUND_SCROLLBAR_RESERVED_WIDTH = 7;
     private static final int WOUND_SCROLLBAR_TRACK_WIDTH = 3;
     private static final int WOUND_SCROLLBAR_HIT_WIDTH = 9;
     private static final int WOUND_SCROLL_WHEEL_STEP = 24;
     private static final int MINIMUM_WOUND_SCROLLBAR_THUMB_HEIGHT = 18;
+    private static final Component NEXT_STEP_PROMPT =
+            Component.translatable("screen.superficialtrauma.health.select_next_step");
     private static final ResourceLocation CPR_ICON = ResourceLocation.fromNamespaceAndPath(
             SuperficialTrauma.MOD_ID,
             "textures/gui/cpr.png"
@@ -69,6 +70,8 @@ public final class HealthScreen extends Screen {
 
     private final boolean inspectingOtherPlayer;
     private final int inspectedEntityId;
+    // Keep the widest chart's history even when the GUI scale or DEV view changes.
+    private final ElectrocardiogramTrace ecg = new ElectrocardiogramTrace(MAX_PANEL_WIDTH / 4);
     private final List<TreatmentItemButton> treatmentButtons = new ArrayList<>();
     private final List<MedicalActionButton> medicalActionButtons = new ArrayList<>();
     private long lastButtonRevision = Long.MIN_VALUE;
@@ -78,8 +81,13 @@ public final class HealthScreen extends Screen {
     private TreatmentPreparation preparation;
     private MedicationPreparation medicationPreparation;
     private PanelMode panelMode = PanelMode.TREATMENT;
+    private UUID selectedWoundId;
+    private Map<UUID, String> occupiedWounds = Map.of();
+    private boolean airwayBusy;
+    private boolean cprBusy;
     private boolean assistedBreathingHeld;
     private boolean cprHeld;
+    private boolean qteSpaceHeld;
     private DefibrillationEnergy selectedDefibrillationEnergy = DefibrillationEnergy.J150;
     private boolean defibrillationHeld;
     private long defibrillationChargeStartGameTime = -1L;
@@ -103,9 +111,43 @@ public final class HealthScreen extends Screen {
         this.inspectedEntityId = inspectedEntityId;
     }
 
+    public static void receiveAccess(TreatmentAccessS2CPacket packet) {
+        if (Minecraft.getInstance().screen instanceof HealthScreen screen
+                && screen.displayedEntityId() == packet.patientEntityId()) {
+            screen.applyAccess(packet);
+        }
+    }
+
+    private void applyAccess(TreatmentAccessS2CPacket packet) {
+        occupiedWounds = packet.occupied();
+        UUID selected = panelMode == PanelMode.TREATMENT ? packet.selected() : null;
+        boolean selectionChanged = !java.util.Objects.equals(selectedWoundId, selected);
+        if (selectionChanged) {
+            clearPreparation();
+            selectedWoundId = selected;
+        }
+        if (selectionChanged || airwayBusy != packet.airwayBusy() || cprBusy != packet.cprBusy()) {
+            airwayBusy = packet.airwayBusy();
+            cprBusy = packet.cprBusy();
+            rebuildTreatmentButtons();
+        }
+    }
+
+    private void requestSelection(UUID woundId) {
+        clearPreparation();
+        selectedWoundId = null;
+        if (minecraft != null && minecraft.getConnection() != null && displayedEntityId() >= 0) {
+            ModNetworking.selectWound(displayedEntityId(), woundId);
+        }
+    }
+
     @Override
     protected void init() {
         super.init();
+        if (!ecg.initialized() && hasSnapshot()) {
+            BodyState state = displayedState();
+            ecg.tick(state.lifeState(), state.effectiveHeartRateLevel());
+        }
         rebuildTreatmentButtons();
     }
 
@@ -117,6 +159,11 @@ public final class HealthScreen extends Screen {
             return;
         }
         BodyState state = displayedState();
+        ecg.tick(state.lifeState(), state.effectiveHeartRateLevel());
+        if (selectedWoundId != null && state.wound(selectedWoundId).isEmpty()) {
+            requestSelection(null);
+            rebuildTreatmentButtons();
+        }
         if (assistedBreathingHeld && !canAssistBreathing(state)) {
             stopAssistedBreathing();
         }
@@ -145,7 +192,7 @@ public final class HealthScreen extends Screen {
                 }
                 return;
             } else if (!preparationStillValid(state)) {
-                clearPreparation();
+                requestSelection(null);
                 rebuildTreatmentButtons();
             }
         }
@@ -185,19 +232,11 @@ public final class HealthScreen extends Screen {
         renderBackground(graphics, mouseX, mouseY, partialTick);
         Layout layout = layout();
 
-        graphics.fill(
-                layout.panelX,
-                layout.panelY,
-                layout.panelX + layout.panelWidth,
-                layout.panelY + layout.panelHeight,
-                BACKGROUND_COLOR
-        );
-        drawBorder(graphics, layout.panelX, layout.panelY, layout.panelWidth, layout.panelHeight, BORDER_COLOR);
-        graphics.drawCenteredString(font, title, layout.panelX + layout.panelWidth / 2, layout.panelY + 10, TITLE_COLOR);
-
-        drawColumn(graphics, layout.innerX, layout.innerY, layout.leftWidth, layout.innerHeight);
-        drawColumn(graphics, layout.middleX, layout.innerY, layout.middleWidth, layout.innerHeight);
-        drawColumn(graphics, layout.rightX, layout.innerY, layout.rightWidth, layout.innerHeight);
+        TraumaUi.frame(graphics, layout.panelX, layout.panelY, layout.panelWidth, layout.panelHeight);
+        drawHeader(graphics, layout);
+        TraumaUi.surface(graphics, layout.innerX, layout.innerY, layout.leftWidth, layout.innerHeight);
+        TraumaUi.surface(graphics, layout.middleX, layout.innerY, layout.middleWidth, layout.innerHeight);
+        TraumaUi.surface(graphics, layout.rightX, layout.innerY, layout.rightWidth, layout.innerHeight);
 
         if (!hasSnapshot()) {
             graphics.drawCenteredString(
@@ -221,8 +260,7 @@ public final class HealthScreen extends Screen {
                 layout.innerY + 6,
                 layout.leftWidth - 12,
                 displayedHealth(),
-                displayedMaximumHealth(),
-                partialTick
+                displayedMaximumHealth()
         );
         drawWoundColumn(
                 graphics,
@@ -231,17 +269,11 @@ public final class HealthScreen extends Screen {
                 layout.innerY + 6,
                 layout.middleWidth - 12,
                 contentHeight,
-                layout.rightWidth - 12
+                mouseX, mouseY
         );
-        drawRightPanel(
-                graphics,
-                state,
-                layout.rightX + 6,
-                layout.innerY + 6,
-                layout.rightWidth - 12,
-                contentHeight,
-                layout.middleWidth - 12
-        );
+        if (panelMode == PanelMode.TREATMENT) {
+            drawTreatmentSelection(graphics, layout, state);
+        }
         if (preparation != null || medicationPreparation != null) {
             drawPreparationShade(graphics, layout);
         }
@@ -282,8 +314,7 @@ public final class HealthScreen extends Screen {
             int y,
             int availableWidth,
             float currentHealth,
-            float maximumHealth,
-            float partialTick
+            float maximumHealth
     ) {
         if (adminDebugView && hasAdminPermissions()) {
             drawDebugWholeBodyColumn(
@@ -303,8 +334,7 @@ public final class HealthScreen extends Screen {
                 x,
                 y,
                 availableWidth,
-                currentHealth,
-                partialTick
+                currentHealth
         );
     }
 
@@ -314,38 +344,16 @@ public final class HealthScreen extends Screen {
             int x,
             int y,
             int availableWidth,
-            float currentHealth,
-            float partialTick
+            float currentHealth
     ) {
-        graphics.drawString(
-                font,
-                Component.translatable("screen.superficialtrauma.health.vital_signs"),
-                x,
-                y,
-                TITLE_COLOR,
-                false
-        );
-
+        section(graphics, "vital_signs", x, y, availableWidth);
         int lineY = y + 16;
-        graphics.drawString(
-                font,
-                Component.translatable("screen.superficialtrauma.health.electrocardiogram"),
-                x,
-                lineY,
-                MUTED_COLOR,
-                false
-        );
+        TraumaUi.label(graphics, font, Component.translatable("screen.superficialtrauma.health.electrocardiogram"),
+                x, lineY, availableWidth, MUTED_COLOR);
+        int chartHeight = Mth.clamp(height - 225, 21, 44);
         int electrocardiogramY = lineY + 11;
-        drawElectrocardiogram(
-                graphics,
-                state,
-                x,
-                electrocardiogramY,
-                availableWidth,
-                36,
-                partialTick
-        );
-        lineY = electrocardiogramY + 43;
+        drawElectrocardiogram(graphics, x, electrocardiogramY, availableWidth, chartHeight);
+        lineY = electrocardiogramY + chartHeight + 7;
 
         lineY = drawValue(
                 graphics,
@@ -383,6 +391,7 @@ public final class HealthScreen extends Screen {
         lineY = drawValue(graphics, x, lineY, availableWidth,
                 "screen.superficialtrauma.health.fatigue", Integer.toString(state.fatigueLevel()),
                 state.fatigueLevel() > 0 ? WARN_COLOR : TEXT_COLOR);
+        graphics.fill(x, lineY + 1, x + availableWidth, lineY + 2, TraumaUi.LINE);
         lineY += 7;
         if (!hasStethoscope()) {
             drawWrappedWithin(
@@ -392,7 +401,7 @@ public final class HealthScreen extends Screen {
                     lineY,
                     availableWidth,
                     MUTED_COLOR,
-                    y + 224
+                    y + layout().innerHeight - 9
             );
             return;
         }
@@ -453,14 +462,7 @@ public final class HealthScreen extends Screen {
             float currentHealth,
             float maximumHealth
     ) {
-        graphics.drawString(
-                font,
-                Component.translatable("screen.superficialtrauma.health.whole_body"),
-                x,
-                y,
-                TITLE_COLOR,
-                false
-        );
+        section(graphics, "whole_body", x, y, availableWidth);
         int lineY = y + 16;
         lineY = drawValue(
                 graphics,
@@ -597,16 +599,9 @@ public final class HealthScreen extends Screen {
             );
         }
 
-        lineY += 5;
-        graphics.drawString(
-                font,
-                Component.translatable("screen.superficialtrauma.health.stage0_debug"),
-                x,
-                lineY,
-                MUTED_COLOR,
-                false
-        );
-        lineY += 13;
+        lineY += 4;
+        section(graphics, "stage0_debug", x, lineY, availableWidth);
+        lineY += 11;
         lineY = drawValue(
                 graphics,
                 x,
@@ -656,17 +651,9 @@ public final class HealthScreen extends Screen {
         );
     }
 
-    private void drawElectrocardiogram(
-            GuiGraphics graphics,
-            BodyState state,
-            int x,
-            int y,
-            int width,
-            int height,
-            float partialTick
-    ) {
-        graphics.fill(x, y, x + width, y + height, 0xE00C1714);
-        drawBorder(graphics, x, y, width, height, 0xFF385149);
+    private void drawElectrocardiogram(GuiGraphics graphics, int x, int y, int width, int height) {
+        TraumaUi.cut(graphics, x, y, width, height, 2, 0xFF091C22);
+        graphics.fillGradient(x + 1, y + 1, x + width - 1, y + height - 1, 0x0039BFA6, 0x1639BFA6);
 
         int plotLeft = x + 2;
         int plotRight = x + width - 2;
@@ -674,106 +661,23 @@ public final class HealthScreen extends Screen {
         int plotBottom = y + height - 2;
         int baseline = (plotTop + plotBottom) / 2;
         for (int gridX = plotLeft + 7; gridX < plotRight; gridX += 8) {
-            graphics.fill(gridX, plotTop, gridX + 1, plotBottom, 0x3035633F);
+            graphics.fill(gridX, plotTop, gridX + 1, plotBottom, 0x284D9C98);
         }
         for (int gridY = plotTop + 7; gridY < plotBottom; gridY += 8) {
-            graphics.fill(plotLeft, gridY, plotRight, gridY + 1, 0x3035633F);
+            graphics.fill(plotLeft, gridY, plotRight, gridY + 1, 0x284D9C98);
         }
 
-        ElectrocardiogramRhythm rhythm = electrocardiogramRhythm(state);
-        float time = currentGameTime() + partialTick;
         int amplitude = Math.max(4, (plotBottom - plotTop) / 2 - 2);
-        int previousY = baseline;
+        int previousY = baseline - Math.round(ecg.sample(plotRight - plotLeft) * amplitude);
         for (int pixelX = plotLeft; pixelX < plotRight; pixelX++) {
-            float sample = electrocardiogramSample(
-                    rhythm,
-                    pixelX - plotLeft,
-                    time,
-                    state.effectiveHeartRateLevel()
-            );
-            int sampleY = baseline - Math.round(sample * amplitude);
-            sampleY = Math.max(plotTop, Math.min(plotBottom - 1, sampleY));
+            int age = plotRight - 1 - pixelX;
+            int sampleY = baseline - Math.round(ecg.sample(age) * amplitude);
             int minimumY = Math.min(previousY, sampleY);
             int maximumY = Math.max(previousY, sampleY);
-            graphics.fill(pixelX, minimumY, pixelX + 1, maximumY + 1, 0xFF72E292);
+            graphics.fill(pixelX, minimumY - 1, pixelX + 1, maximumY + 2, 0x2852E3BC);
+            graphics.fill(pixelX, minimumY, pixelX + 1, maximumY + 1, age < 2 ? 0xFFC4FFEA : 0xFF72F0CD);
             previousY = sampleY;
         }
-    }
-
-    private ElectrocardiogramRhythm electrocardiogramRhythm(BodyState state) {
-        return switch (state.lifeState()) {
-            case CARDIAC_ARREST, BRAIN_DEAD -> ElectrocardiogramRhythm.FLATLINE;
-            case VENTRICULAR_FIBRILLATION -> ElectrocardiogramRhythm.FIBRILLATION;
-            default -> state.effectiveHeartRateLevel() > 0
-                    ? ElectrocardiogramRhythm.TACHYCARDIA
-                    : state.effectiveHeartRateLevel() < 0
-                            ? ElectrocardiogramRhythm.BRADYCARDIA
-                            : ElectrocardiogramRhythm.NORMAL;
-        };
-    }
-
-    private static float electrocardiogramSample(
-            ElectrocardiogramRhythm rhythm,
-            int horizontalPosition,
-            float time,
-            int heartRateLevel
-    ) {
-        if (rhythm == ElectrocardiogramRhythm.FLATLINE) {
-            return 0.0F;
-        }
-        if (rhythm == ElectrocardiogramRhythm.FIBRILLATION) {
-            double shifted = horizontalPosition + Math.floor(time * 1.35D);
-            return (float) (
-                    Math.sin(shifted * 0.51D) * 0.42D
-                            + Math.sin(shifted * 1.19D + 0.8D) * 0.27D
-                            + Math.sin(shifted * 2.03D + 1.7D) * 0.18D
-            );
-        }
-
-        float period = switch (rhythm) {
-            case TACHYCARDIA -> Math.max(12.0F, 19.5F - heartRateLevel * 2.0F);
-            case BRADYCARDIA -> 28.0F + Math.abs(heartRateLevel) * 8.0F;
-            default -> 28.0F;
-        };
-        float scrollingOffset = (float) Math.floor(time * 0.55F);
-        float phase = positiveFraction((horizontalPosition + scrollingOffset) / period);
-        float waveform = heartbeatSample(phase);
-        return rhythm == ElectrocardiogramRhythm.TACHYCARDIA ? waveform * 0.9F : waveform;
-    }
-
-    private static float heartbeatSample(float phase) {
-        if (phase < 0.12F) {
-            return 0.0F;
-        }
-        if (phase < 0.20F) {
-            return (float) Math.sin((phase - 0.12F) / 0.08F * Math.PI) * 0.16F;
-        }
-        if (phase < 0.30F) {
-            return 0.0F;
-        }
-        if (phase < 0.34F) {
-            return -((phase - 0.30F) / 0.04F) * 0.22F;
-        }
-        if (phase < 0.37F) {
-            return -0.22F + ((phase - 0.34F) / 0.03F) * 1.22F;
-        }
-        if (phase < 0.41F) {
-            return 1.0F - ((phase - 0.37F) / 0.04F) * 1.46F;
-        }
-        if (phase < 0.47F) {
-            return -0.46F + ((phase - 0.41F) / 0.06F) * 0.46F;
-        }
-        if (phase < 0.62F) {
-            return 0.0F;
-        }
-        if (phase < 0.78F) {
-            return (float) Math.sin((phase - 0.62F) / 0.16F * Math.PI) * 0.28F;
-        }
-        return 0.0F;
-    }
-
-    private static float positiveFraction(float value) {
-        return value - (float) Math.floor(value);
     }
 
     private static int healthStatusColor(HealthStatus status) {
@@ -863,41 +767,28 @@ public final class HealthScreen extends Screen {
             int y,
             int availableWidth,
             int availableHeight,
-            int treatmentAvailableWidth
+            int mouseX,
+            int mouseY
     ) {
-        graphics.drawString(
-                font,
-                Component.translatable("screen.superficialtrauma.health.wounds"),
-                x,
-                y,
-                TITLE_COLOR,
-                false
-        );
-        WoundListLayout woundLayout = woundListLayout(
-                state,
-                availableHeight,
-                availableWidth,
-                treatmentAvailableWidth
-        );
+        section(graphics, "wounds", x, y, availableWidth);
+        WoundListLayout woundLayout = woundListLayout(state, availableHeight, availableWidth);
         clampWoundScroll(woundLayout);
         int viewportTop = y + 16;
         int viewportBottom = viewportTop + woundLayout.viewportHeight();
         int contentWidth = woundLayout.contentWidth();
         int cardY = viewportTop - woundScrollOffset;
 
+        boolean overRow = panelMode == PanelMode.TREATMENT && mouseY >= viewportTop && mouseY < viewportBottom
+                && mouseX >= x && mouseX < x + contentWidth;
         graphics.enableScissor(x, viewportTop, x + contentWidth, viewportBottom);
         if (woundLayout.rows().isEmpty()
                 && !showsOrganophosphatePoisoning(state)
                 && state.seriousTrauma().conditions().isEmpty()
                 && !state.hasVisibleRespiratoryDistress()) {
-            graphics.drawString(
-                    font,
-                    Component.translatable("screen.superficialtrauma.health.no_wounds"),
-                    x,
-                    cardY + 2,
-                    GOOD_COLOR,
-                    false
-            );
+            TraumaUi.cut(graphics, x, cardY, contentWidth, 16, 2, 0xFF183A39);
+            TraumaUi.cross(graphics, x + 5, cardY + 5, 6, GOOD_COLOR);
+            TraumaUi.label(graphics, font, Component.translatable("screen.superficialtrauma.health.no_wounds"),
+                    x + 16, cardY + 4, contentWidth - 20, GOOD_COLOR);
             cardY += 18;
         }
 
@@ -905,59 +796,35 @@ public final class HealthScreen extends Screen {
             if (cardY < viewportBottom && cardY + row.height() > viewportTop) {
                 WoundInstance wound = row.wound();
                 int cardHeight = row.height() - 3;
-                int cardColor = wound.severity() >= 3
-                        ? 0xAA4C2529
-                        : wound.severity() == 2 ? 0xAA4A3C24 : 0xAA263D31;
-                graphics.fill(x, cardY, x + contentWidth, cardY + cardHeight, cardColor);
-                drawBorder(
-                        graphics,
-                        x,
-                        cardY,
-                        contentWidth,
-                        cardHeight,
-                        wound.severity() >= 3 ? DANGER_COLOR : BORDER_COLOR
-                );
-                Component woundName = Component.translatable(wound.displayTranslationKey());
-                Component triage = Component.translatable(wound.triageTranslationKey());
-                int triageWidth = font.width(triage);
-                int woundNameWidth = Math.max(20, contentWidth - triageWidth - 16);
-                graphics.drawString(
-                        font,
-                        font.plainSubstrByWidth(woundName.getString(), woundNameWidth),
-                        x + 4,
-                        cardY + 4,
-                        TITLE_COLOR,
-                        false
-                );
-                graphics.drawString(
-                        font,
-                        triage,
-                        x + contentWidth - 4 - triageWidth,
-                        cardY + 4,
-                        wound.severity() >= 3 ? DANGER_COLOR : wound.severity() == 2 ? WARN_COLOR : GOOD_COLOR,
-                        false
-                );
+                String operator = occupiedWounds.get(wound.id());
+                boolean selected = wound.id().equals(selectedWoundId);
+                boolean hover = operator == null && overRow && mouseY >= cardY && mouseY < cardY + cardHeight;
+                int color = wound.severity() >= 3 ? DANGER_COLOR : wound.severity() == 2 ? WARN_COLOR : GOOD_COLOR;
+                drawCard(graphics, x, cardY, contentWidth, cardHeight, color, hover || selected);
+                if (selected) graphics.renderOutline(x, cardY, contentWidth, cardHeight, TraumaUi.ACCENT);
+                int tagX = x + contentWidth - row.triageWidth() - 7;
+                TraumaUi.cut(graphics, tagX - 3, cardY + 2, row.triageWidth() + 6, 12, 2, 0x70101A20);
+                TraumaUi.label(graphics, font, row.triage(), tagX, cardY + 4, row.triageWidth(), color);
+                int textY = cardY + 4;
+                for (FormattedCharSequence line : row.nameLines()) {
+                    graphics.drawString(font, line, x + 6, textY, TITLE_COLOR, false);
+                    textY += 11;
+                }
                 Component woundValues = Component.translatable(
                         "screen.superficialtrauma.health.wound_values",
                         wound.severity(),
                         oneDecimal(wound.accumulatedDamage()),
                         oneDecimal(wound.healingProgress())
                 );
-                graphics.drawString(
-                        font,
-                        font.plainSubstrByWidth(woundValues.getString(), Math.max(20, contentWidth - 8)),
-                        x + 4,
-                        cardY + 17,
-                        TEXT_COLOR,
-                        false
-                );
-                String tagSummary = woundTagSummary(wound, state);
-                if (!tagSummary.isEmpty()) {
-                    int tagY = cardY + 28;
-                    for (FormattedCharSequence line : woundTagLines(tagSummary, contentWidth)) {
-                        graphics.drawString(font, line, x + 4, tagY, MUTED_COLOR, false);
-                        tagY += 11;
-                    }
+                TraumaUi.label(graphics, font, woundValues, x + 6, textY + 2, contentWidth - 10, TEXT_COLOR);
+                for (FormattedCharSequence line : row.tagLines()) {
+                    textY += 11;
+                    graphics.drawString(font, line, x + 6, textY + 2, MUTED_COLOR, false);
+                }
+                if (operator != null) {
+                    graphics.fill(x, cardY, x + contentWidth, cardY + cardHeight, 0xD309131A);
+                    drawCenteredLines(graphics, Component.translatable("screen.superficialtrauma.health.wound_busy", operator),
+                            x + 4, cardY + cardHeight / 2, contentWidth - 8, TITLE_COLOR);
                 }
             }
             cardY += row.height();
@@ -967,13 +834,11 @@ public final class HealthScreen extends Screen {
             if (cardY < viewportBottom && cardY + SERIOUS_TRAUMA_ROW_HEIGHT > viewportTop) {
                 boolean sealed = condition == com.swampd.superficialtrauma.common.body.SeriousTraumaState.Condition.PNEUMOTHORAX
                         && state.seriousTrauma().sealed();
-                int color = sealed ? 0xFFE5B95E : DANGER_COLOR;
-                graphics.fill(x, cardY, x + contentWidth, cardY + SERIOUS_TRAUMA_ROW_HEIGHT - 3, sealed ? 0xAA504323 : 0xAA5A1E24);
-                drawBorder(graphics, x, cardY, contentWidth, SERIOUS_TRAUMA_ROW_HEIGHT - 3, color);
-                graphics.drawString(font, font.plainSubstrByWidth(
-                        Component.translatable(sealed ? "serious_trauma.superficialtrauma.pneumothorax_sealed"
-                                : condition.translationKey()).getString(), contentWidth - 8),
-                        x + 4, cardY + 5, color, false);
+                int color = sealed ? WARN_COLOR : DANGER_COLOR;
+                drawCard(graphics, x, cardY, contentWidth, SERIOUS_TRAUMA_ROW_HEIGHT - 3, color, false);
+                TraumaUi.label(graphics, font, Component.translatable(sealed
+                                ? "serious_trauma.superficialtrauma.pneumothorax_sealed" : condition.translationKey()),
+                        x + 6, cardY + 5, contentWidth - 10, color);
             }
             cardY += SERIOUS_TRAUMA_ROW_HEIGHT;
         }
@@ -989,27 +854,11 @@ public final class HealthScreen extends Screen {
         if (showsOrganophosphatePoisoning(state)) {
             if (cardY < viewportBottom && cardY + ORGANOPHOSPHATE_POISONING_ROW_HEIGHT > viewportTop) {
                 int cardHeight = ORGANOPHOSPHATE_POISONING_ROW_HEIGHT - 3;
-                graphics.fill(x, cardY, x + contentWidth, cardY + cardHeight, 0xAA5A1E24);
-                drawBorder(graphics, x, cardY, contentWidth, cardHeight, DANGER_COLOR);
-                graphics.drawString(
-                        font,
-                        Component.translatable("screen.superficialtrauma.health.organophosphate_poisoning"),
-                        x + 4,
-                        cardY + 4,
-                        DANGER_COLOR,
-                        false
-                );
-                graphics.drawString(
-                        font,
-                        Component.translatable(
-                                "screen.superficialtrauma.health.organophosphate_poisoning_stage",
-                                state.organophosphatePoisoningStage()
-                        ),
-                        x + 4,
-                        cardY + 17,
-                        TEXT_COLOR,
-                        false
-                );
+                drawCard(graphics, x, cardY, contentWidth, cardHeight, DANGER_COLOR, false);
+                TraumaUi.label(graphics, font, Component.translatable("screen.superficialtrauma.health.organophosphate_poisoning"),
+                        x + 6, cardY + 5, contentWidth - 10, DANGER_COLOR);
+                TraumaUi.label(graphics, font, Component.translatable("screen.superficialtrauma.health.organophosphate_poisoning_stage",
+                        state.organophosphatePoisoningStage()), x + 6, cardY + 18, contentWidth - 10, TEXT_COLOR);
             }
             cardY += ORGANOPHOSPHATE_POISONING_ROW_HEIGHT;
         }
@@ -1017,16 +866,9 @@ public final class HealthScreen extends Screen {
         if (state.hasVisibleRespiratoryDistress()) {
             if (cardY < viewportBottom && cardY + RESPIRATORY_DISTRESS_ROW_HEIGHT > viewportTop) {
                 int cardHeight = RESPIRATORY_DISTRESS_ROW_HEIGHT - 3;
-                graphics.fill(x, cardY, x + contentWidth, cardY + cardHeight, 0xAA5A491E);
-                drawBorder(graphics, x, cardY, contentWidth, cardHeight, WARN_COLOR);
-                graphics.drawString(
-                        font,
-                        Component.translatable("screen.superficialtrauma.health.respiratory_distress"),
-                        x + 4,
-                        cardY + 4,
-                        WARN_COLOR,
-                        false
-                );
+                drawCard(graphics, x, cardY, contentWidth, cardHeight, WARN_COLOR, false);
+                TraumaUi.label(graphics, font, Component.translatable("screen.superficialtrauma.health.respiratory_distress"),
+                        x + 6, cardY + 5, contentWidth - 10, WARN_COLOR);
             }
             cardY += RESPIRATORY_DISTRESS_ROW_HEIGHT;
         }
@@ -1045,6 +887,13 @@ public final class HealthScreen extends Screen {
                 viewportTop,
                 woundLayout
         );
+    }
+
+    private static void drawCard(GuiGraphics g, int x, int y, int w, int h, int color, boolean hover) {
+        int tint = color == DANGER_COLOR ? 0xFF402D35 : color == WARN_COLOR ? 0xFF37352D : 0xFF1B383B;
+        TraumaUi.cut(g, x, y, w, h, 2, tint);
+        if (hover) TraumaUi.cut(g, x, y, w, h, 2, 0x193DEDD4);
+        g.fill(x, y + 2, x + 2, y + h - 2, color);
     }
 
     private int drawPendingWindow(
@@ -1087,14 +936,14 @@ public final class HealthScreen extends Screen {
                 trackY,
                 trackX + WOUND_SCROLLBAR_TRACK_WIDTH,
                 trackY + trackHeight,
-                0xFF161C22
+                TraumaUi.BG
         );
         graphics.fill(
                 trackX,
                 thumbY,
                 trackX + WOUND_SCROLLBAR_TRACK_WIDTH,
                 thumbY + thumbHeight,
-                draggingWoundScrollbar ? TITLE_COLOR : BORDER_COLOR
+                draggingWoundScrollbar ? TITLE_COLOR : TraumaUi.ACCENT
         );
     }
 
@@ -1120,7 +969,7 @@ public final class HealthScreen extends Screen {
         return Math.round(availableTravel * (woundScrollOffset / (float) woundLayout.maximumScroll()));
     }
 
-    private String woundTagSummary(WoundInstance wound, BodyState state) {
+    private List<String> woundLabels(WoundInstance wound, BodyState state) {
         List<String> labels = new ArrayList<>();
         if (wound.pneumothoraxWound()) labels.add(Component.translatable("wound_tag.superficialtrauma.pneumothorax").getString());
         if (wound.chestSealApplied()) labels.add(Component.translatable("wound_tag.superficialtrauma.chest_sealed").getString());
@@ -1169,123 +1018,75 @@ public final class HealthScreen extends Screen {
             }
             labels.add(Component.translatable("wound_tag.superficialtrauma." + tag.serializedName()).getString());
         }
-        return String.join(" · ", labels);
+        return labels;
     }
 
-    private void drawRightPanel(
-            GuiGraphics graphics,
-            BodyState state,
-            int x,
-            int y,
-            int availableWidth,
-            int availableHeight,
-            int middleAvailableWidth
-    ) {
-        switch (panelMode) {
-            case TREATMENT -> drawTreatmentColumn(
-                    graphics,
-                    state,
-                    x,
-                    y,
-                    availableWidth,
-                    availableHeight,
-                    middleAvailableWidth
-            );
-            case MEDICATION -> drawMedicationColumn(graphics, state, x, y + 22, availableWidth, availableHeight);
-            case EMERGENCY -> {
-                // Emergency buttons carry their own progress state; no persistent prose is drawn below them.
+    private List<FormattedCharSequence> woundTagLines(WoundInstance wound, BodyState state, int width) {
+        // Keep a tag and its severity together; don't strand separator dots on a new line.
+        List<FormattedCharSequence> lines = new ArrayList<>();
+        String current = "";
+        for (String label : woundLabels(wound, state)) {
+            String joined = current.isEmpty() ? label : current + " · " + label;
+            if (!current.isEmpty() && font.width(joined) > width) {
+                lines.addAll(font.split(Component.literal(current), width));
+                current = label;
+            } else {
+                current = joined;
             }
+        }
+        if (!current.isEmpty()) lines.addAll(font.split(Component.literal(current), width));
+        return lines;
+    }
+
+    private WoundInstance selectedWound(BodyState state) {
+        return selectedWoundId == null ? null : state.wound(selectedWoundId).orElse(null);
+    }
+
+    private void drawCenteredLines(GuiGraphics graphics, Component text, int x, int centerY, int width, int color) {
+        var lines = font.split(text, width);
+        int y = centerY - lines.size() * 11 / 2 + 1;
+        for (var line : lines) {
+            graphics.drawString(font, line, x + (width - font.width(line)) / 2, y, color, false);
+            y += 11;
         }
     }
 
-    private void drawMedicationColumn(
-            GuiGraphics graphics,
-            BodyState state,
-            int x,
-            int y,
-            int availableWidth,
-            int availableHeight
-    ) {
-        Component text = null;
-        int color = MUTED_COLOR;
-        if (ClientMedicationState.isActive()) {
-            text = Component.translatable(
-                    "screen.superficialtrauma.health.medication_action_active",
+    private void drawTreatmentSelection(GuiGraphics graphics, Layout layout, BodyState state) {
+        int x = layout.rightX + 6;
+        int y = layout.innerY + 26;
+        int width = layout.rightWidth - 12;
+        WoundInstance wound = selectedWound(state);
+        if (wound != null) {
+            TraumaUi.cut(graphics, x, y, width, 15, 2, 0xFF1B383B);
+            TraumaUi.label(graphics, font, Component.translatable(wound.displayTranslationKey()),
+                    x + 4, y + 3, width - 8, TraumaUi.ACCENT);
+            if (!treatmentButtons.isEmpty()) return;
+        }
+        Component prompt = Component.translatable(wound == null
+                ? "screen.superficialtrauma.health.select_wound"
+                : "screen.superficialtrauma.health.panel.no_actions");
+        drawCenteredLines(graphics, prompt, x, layout.innerY + layout.innerHeight / 2 + 10, width, MUTED_COLOR);
+    }
+
+    private Component currentAction() {
+        if (panelMode == PanelMode.TREATMENT && ClientTreatmentState.isActive()) {
+            var active = ClientTreatmentState.activeTreatment();
+            return Component.translatable("screen.superficialtrauma.health.treatment_progress",
+                    Component.translatable(active.action().translationKey(active.procedure())),
+                    oneDecimal(ClientTreatmentState.remainingSeconds()));
+        }
+        if (panelMode == PanelMode.MEDICATION && ClientMedicationState.isActive()) {
+            return Component.translatable("screen.superficialtrauma.health.medication_action_active",
                     Component.translatable(ClientMedicationState.activeMedication().type().translationKey()),
-                    oneDecimal(ClientMedicationState.remainingSeconds())
-            );
-            color = WARN_COLOR;
-        } else if (state.hasActiveInfusion()) {
-            text = Component.translatable(
-                        "screen.superficialtrauma.health.infusion_active",
-                        Component.translatable(state.infusionType().translationKey()),
-                        oneDecimal(state.infusionRemainingTicks(currentGameTime()) / 20.0F)
-                );
-            color = GOOD_COLOR;
+                    oneDecimal(ClientMedicationState.remainingSeconds()));
         }
-        if (text != null) {
-            int buttonsPerRow = treatmentButtonsPerRow(availableWidth);
-            int buttonRows = (10 + buttonsPerRow - 1) / buttonsPerRow;
-            if (!state.canAct()) {
-                buttonRows += (2 + buttonsPerRow - 1) / buttonsPerRow;
-            }
-            int textY = y + buttonRows * TREATMENT_BUTTON_STEP + 6;
-            drawWrappedWithin(graphics, text, x + 4, textY, availableWidth - 8,
-                    color, y + availableHeight - 18);
+        if (panelMode == PanelMode.MEDICATION && hasSnapshot() && displayedState().hasActiveInfusion()) {
+            BodyState state = displayedState();
+            return Component.translatable("screen.superficialtrauma.health.infusion_active",
+                    Component.translatable(state.infusionType().translationKey()),
+                    oneDecimal(state.infusionRemainingTicks(currentGameTime()) / 20.0F));
         }
-    }
-
-    private void drawTreatmentColumn(
-            GuiGraphics graphics,
-            BodyState state,
-            int x,
-            int y,
-            int availableWidth,
-            int availableHeight,
-            int middleAvailableWidth
-    ) {
-        if (ClientTreatmentState.isActive()) {
-            ClientTreatmentState.ActiveTreatment active = ClientTreatmentState.activeTreatment();
-            drawWrappedWithin(
-                    graphics,
-                    Component.translatable(
-                            "screen.superficialtrauma.health.treatment_progress",
-                            Component.translatable(active.action().translationKey(active.procedure())),
-                            oneDecimal(ClientTreatmentState.remainingSeconds())
-                    ),
-                    x,
-                    y + availableHeight - 26,
-                    availableWidth,
-                    WARN_COLOR,
-                    y + availableHeight
-            );
-        }
-    }
-
-    private void drawPanelPlaceholder(
-            GuiGraphics graphics,
-            String descriptionKey,
-            int x,
-            int y,
-            int availableWidth,
-            int availableHeight
-    ) {
-        drawWrappedWithin(
-                graphics,
-                Component.translatable(descriptionKey),
-                x + 4,
-                y,
-                availableWidth - 8,
-                MUTED_COLOR,
-                y + availableHeight - 18
-        );
-        graphics.drawCenteredString(
-                font,
-                Component.translatable("screen.superficialtrauma.health.panel.no_actions"),
-                x + availableWidth / 2,
-                y + Math.min(58, availableHeight / 2),
-                MUTED_COLOR
-        );
+        return null;
     }
 
     private void rebuildTreatmentButtons() {
@@ -1304,51 +1105,18 @@ public final class HealthScreen extends Screen {
         BodyState state = displayedState();
         boolean anyTreatmentActive = ClientTreatmentState.isActive() || ClientMedicationState.isActive();
         if (panelMode == PanelMode.TREATMENT) {
-            int availableHeight = layout.innerHeight - 12;
-            int treatmentAvailableWidth = layout.rightWidth - 12;
-            WoundListLayout woundLayout = woundListLayout(
-                    state,
-                    availableHeight,
-                    layout.middleWidth - 12,
-                    treatmentAvailableWidth
-            );
-            clampWoundScroll(woundLayout);
-            int patientEntityId = displayedEntityId();
-            int viewportTop = layout.innerY + 6 + 16;
-            int viewportBottom = viewportTop + woundLayout.viewportHeight();
-            int clipLeft = layout.rightX + 6;
-            int clipRight = layout.rightX + layout.rightWidth - 6;
-            int rowY = viewportTop - woundScrollOffset;
-            int buttonsPerRow = treatmentButtonsPerRow(treatmentAvailableWidth);
-
-            for (WoundRow row : woundLayout.rows()) {
-                WoundInstance wound = row.wound();
-                List<TreatmentType> visibleTypes = visibleTreatmentTypes(wound);
-                if (!visibleTypes.isEmpty()) {
-                    int treatmentIndex = 0;
-                    for (TreatmentType type : visibleTypes) {
-                        int buttonX = layout.rightX + 10
-                                + treatmentIndex % buttonsPerRow * TREATMENT_BUTTON_STEP;
-                        int buttonY = rowY + TREATMENT_BUTTON_TOP
-                                + treatmentIndex / buttonsPerRow * TREATMENT_BUTTON_STEP;
-                        if (buttonY < viewportBottom && buttonY + TREATMENT_BUTTON_SIZE > viewportTop) {
-                            addTreatmentButton(
-                                    buttonX,
-                                    buttonY,
-                                    patientEntityId,
-                                    wound,
-                                    type,
-                                    anyTreatmentActive,
-                                    clipLeft,
-                                    viewportTop,
-                                    clipRight,
-                                    viewportBottom
-                            );
-                        }
-                        treatmentIndex++;
-                    }
+            WoundInstance wound = selectedWound(state);
+            if (wound != null) {
+                int buttonsPerRow = treatmentButtonsPerRow(layout.rightWidth - 12);
+                int index = 0;
+                for (TreatmentType type : visibleTreatmentTypes(wound)) {
+                    int x = layout.rightX + 10 + index % buttonsPerRow * TREATMENT_BUTTON_STEP;
+                    int y = layout.innerY + 46 + index / buttonsPerRow * TREATMENT_BUTTON_STEP;
+                    addTreatmentButton(x, y, displayedEntityId(), wound, type, anyTreatmentActive,
+                            layout.rightX + 6, layout.innerY + 42,
+                            layout.rightX + layout.rightWidth - 6, layout.innerY + layout.innerHeight - 5);
+                    index++;
                 }
-                rowY += row.height();
             }
         } else if (panelMode == PanelMode.MEDICATION) {
             addMedicationButtons(layout, state, anyTreatmentActive);
@@ -1390,12 +1158,10 @@ public final class HealthScreen extends Screen {
         }
         Component label = Component.literal("DEV");
         int buttonWidth = font.width(label) + 8;
-        addRenderableWidget(Button.builder(label, ignored -> {
+        addRenderableWidget(TraumaUi.button(label, ignored -> {
                     adminDebugView = !adminDebugView;
                     rebuildTreatmentButtons();
-                })
-                .bounds(4, Math.max(4, height - 18), buttonWidth, 14)
-                .build());
+                }, 4, Math.max(4, height - 18), buttonWidth, 14));
     }
 
     private void switchPanelMode(PanelMode newMode) {
@@ -1405,7 +1171,7 @@ public final class HealthScreen extends Screen {
         stopAssistedBreathing();
         stopCpr();
         cancelDefibrillation();
-        clearPreparation();
+        if (panelMode == PanelMode.TREATMENT) requestSelection(null);
         clearMedicationPreparation();
         panelMode = newMode;
         rebuildTreatmentButtons();
@@ -1743,8 +1509,12 @@ public final class HealthScreen extends Screen {
                 && countItem(ModItems.MANUAL_RESUSCITATOR.get()) > 0;
     }
 
+    private boolean canStartRescue() {
+        return inspectingOtherPlayer && !ClientTreatmentState.isActive() && !ClientMedicationState.isActive();
+    }
+
     private boolean canAssistBreathingWithoutItem(BodyState state) {
-        return inspectingOtherPlayer
+        return canStartRescue() && !airwayBusy
                 && !state.hasOpenPneumothorax()
                 && actorCanAct()
                 && patientInAssistedBreathingRange()
@@ -1755,7 +1525,7 @@ public final class HealthScreen extends Screen {
     }
 
     private boolean canPerformCpr(BodyState state) {
-        return inspectingOtherPlayer
+        return canStartRescue() && !cprBusy
                 && actorCanAct()
                 && patientInAssistedBreathingRange()
                 && state.lifeState() == BodyLifeState.CARDIAC_ARREST;
@@ -1772,7 +1542,7 @@ public final class HealthScreen extends Screen {
     }
 
     private boolean canContinueDefibrillation(BodyState state, DefibrillationEnergy energy) {
-        return inspectingOtherPlayer
+        return canStartRescue()
                 && actorCanAct()
                 && actorHasFirstAidSkill()
                 && patientInAssistedBreathingRange()
@@ -1855,7 +1625,7 @@ public final class HealthScreen extends Screen {
         defibrillationHeld = true;
         defibrillationChargeStartGameTime = currentGameTime();
         defibrillationReadyGameTime = defibrillationChargeStartGameTime
-                + com.swampd.superficialtrauma.common.treatment.DefibrillationService.CHARGE_DURATION_TICKS;
+                + com.swampd.superficialtrauma.common.treatment.DefibrillationService.chargeDurationTicks();
         ModNetworking.startDefibrillation(displayedEntityId(), selectedDefibrillationEnergy);
     }
 
@@ -1905,7 +1675,7 @@ public final class HealthScreen extends Screen {
         if (!defibrillationHeld) {
             return 0.0D;
         }
-        long duration = com.swampd.superficialtrauma.common.treatment.DefibrillationService.CHARGE_DURATION_TICKS;
+        long duration = com.swampd.superficialtrauma.common.treatment.DefibrillationService.chargeDurationTicks();
         return Math.max(0.0D, Math.min(1.0D,
                 (currentGameTime() - defibrillationChargeStartGameTime) / (double) duration));
     }
@@ -2389,19 +2159,14 @@ public final class HealthScreen extends Screen {
         return sorted;
     }
 
-    private WoundListLayout woundListLayout(
-            BodyState state,
-            int availableHeight,
-            int woundAvailableWidth,
-            int treatmentAvailableWidth
-    ) {
+    private WoundListLayout woundListLayout(BodyState state, int availableHeight, int woundAvailableWidth) {
         int viewportHeight = Math.max(0, availableHeight - 16);
         int contentWidth = Math.max(20, woundAvailableWidth);
-        List<WoundRow> rows = woundRows(state, contentWidth, treatmentAvailableWidth);
+        List<WoundRow> rows = woundRows(state, contentWidth);
         int totalContentHeight = woundListContentHeight(state, rows);
         if (totalContentHeight > viewportHeight) {
             contentWidth = Math.max(20, woundAvailableWidth - WOUND_SCROLLBAR_RESERVED_WIDTH);
-            rows = woundRows(state, contentWidth, treatmentAvailableWidth);
+            rows = woundRows(state, contentWidth);
             totalContentHeight = woundListContentHeight(state, rows);
         }
         return new WoundListLayout(
@@ -2413,16 +2178,18 @@ public final class HealthScreen extends Screen {
         );
     }
 
-    private List<WoundRow> woundRows(
-            BodyState state,
-            int woundAvailableWidth,
-            int treatmentAvailableWidth
-    ) {
+    private List<WoundRow> woundRows(BodyState state, int woundAvailableWidth) {
         List<WoundInstance> sorted = sortedWounds(state);
         List<WoundRow> rows = new ArrayList<>();
         for (WoundInstance wound : sorted) {
-            int rowHeight = woundRowHeight(wound, woundAvailableWidth, treatmentAvailableWidth);
-            rows.add(new WoundRow(wound, rowHeight));
+            Component triage = Component.translatable(wound.triageTranslationKey());
+            int triageWidth = Math.min(font.width(triage), woundAvailableWidth / 3);
+            var nameLines = font.split(Component.translatable(wound.displayTranslationKey()),
+                    Math.max(20, woundAvailableWidth - triageWidth - 19));
+            var tags = woundTagLines(wound, state, Math.max(20, woundAvailableWidth - 10));
+            int textHeight = MINIMUM_WOUND_ROW_HEIGHT
+                    + (nameLines.size() - 1 + Math.max(0, tags.size() - 1)) * 11;
+            rows.add(new WoundRow(wound, textHeight, triage, triageWidth, nameLines, tags));
         }
         return rows;
     }
@@ -2456,41 +2223,12 @@ public final class HealthScreen extends Screen {
         }
     }
 
-    private int woundRowHeight(
-            WoundInstance wound,
-            int woundAvailableWidth,
-            int treatmentAvailableWidth
-    ) {
-        String tagSummary = woundTagSummary(wound, displayedState());
-        int tagLines = tagSummary.isEmpty() ? 0 : woundTagLines(tagSummary, woundAvailableWidth).size();
-        int woundContentHeight = MINIMUM_WOUND_ROW_HEIGHT + Math.max(0, tagLines - 1) * 11;
-        int treatmentContentHeight = TREATMENT_BUTTON_TOP
-                + treatmentButtonRows(
-                        treatmentAvailableWidth,
-                        visibleTreatmentTypes(wound).size()
-                ) * TREATMENT_BUTTON_STEP
-                + font.lineHeight;
-        return Math.max(woundContentHeight, treatmentContentHeight);
-    }
-
-    private List<FormattedCharSequence> woundTagLines(String tagSummary, int availableWidth) {
-        return font.split(Component.literal(tagSummary), Math.max(20, availableWidth - 8));
-    }
-
     private int treatmentButtonsPerRow(int availableWidth) {
         int buttonAreaWidth = Math.max(TREATMENT_BUTTON_SIZE, availableWidth - 8);
         return Math.max(
                 1,
                 1 + Math.max(0, buttonAreaWidth - TREATMENT_BUTTON_SIZE) / TREATMENT_BUTTON_STEP
         );
-    }
-
-    private int treatmentButtonRows(int availableWidth, int buttonCount) {
-        if (buttonCount <= 0) {
-            return 0;
-        }
-        int buttonsPerRow = treatmentButtonsPerRow(availableWidth);
-        return (buttonCount + buttonsPerRow - 1) / buttonsPerRow;
     }
 
     private int countItem(TreatmentType type) {
@@ -2511,38 +2249,11 @@ public final class HealthScreen extends Screen {
     }
 
     private void drawPreparationShade(GuiGraphics graphics, Layout layout) {
-        graphics.fill(
-                layout.innerX,
-                layout.innerY,
-                layout.innerX + layout.leftWidth,
-                layout.innerY + layout.innerHeight,
-                0xB8101217
-        );
-        graphics.fill(
-                layout.middleX,
-                layout.innerY,
-                layout.middleX + layout.middleWidth,
-                layout.innerY + layout.innerHeight,
-                0xB8101217
-        );
-        String promptKey;
-        if (medicationPreparation != null) {
-            promptKey = "screen.superficialtrauma.health.injection_preparation_prompt";
-        } else if (preparation != null && preparation.kind() == PreparationKind.DEBRIDEMENT) {
-            promptKey = "screen.superficialtrauma.health.debridement_preparation_prompt";
-        } else {
-            promptKey = "screen.superficialtrauma.health.treatment_preparation_prompt";
-        }
-        Component prompt = Component.translatable(promptKey);
-        int combinedStart = layout.innerX;
-        int combinedEnd = layout.middleX + layout.middleWidth;
-        graphics.drawCenteredString(
-                font,
-                prompt,
-                combinedStart + (combinedEnd - combinedStart) / 2,
-                layout.innerY + layout.innerHeight / 2,
-                WARN_COLOR
-        );
+        // Visual only: wound cards remain readable and clickable while choosing a second item.
+        int right = layout.middleX + layout.middleWidth;
+        graphics.fill(layout.innerX, layout.innerY, right, layout.innerY + layout.innerHeight, 0x90202020);
+        graphics.drawCenteredString(font, NEXT_STEP_PROMPT, (layout.innerX + right) / 2,
+                layout.innerY + (layout.innerHeight - font.lineHeight) / 2, WARN_COLOR);
     }
 
     private boolean hasSnapshot() {
@@ -2586,12 +2297,13 @@ public final class HealthScreen extends Screen {
             int valueColor
     ) {
         Component label = Component.translatable(labelKey);
-        graphics.drawString(font, label, x, y, MUTED_COLOR, false);
-        int maximumValueWidth = Math.max(10, availableWidth - font.width(label) - 5);
-        String visibleValue = font.plainSubstrByWidth(value, maximumValueWidth);
-        int valueX = x + availableWidth - font.width(visibleValue);
-        graphics.drawString(font, visibleValue, Math.max(x, valueX), y, valueColor, false);
-        return y + 13;
+        int labelWidth = Math.min(font.width(label), Math.max(availableWidth / 2, availableWidth - font.width(value) - 5));
+        TraumaUi.label(graphics, font, label, x, y, labelWidth, MUTED_COLOR);
+        int valueWidth = Math.max(1, availableWidth - labelWidth - 4);
+        int valueX = x + availableWidth - Math.min(font.width(value), valueWidth);
+        TraumaUi.label(graphics, font, Component.literal(value), valueX, y, valueWidth, valueColor);
+        int spacing = adminDebugView ? Mth.clamp((height - 99) / 16, 9, 12) : Mth.clamp((height - 149) / 8, 11, 16);
+        return y + spacing;
     }
 
     private int drawWrappedWithin(
@@ -2616,19 +2328,21 @@ public final class HealthScreen extends Screen {
     }
 
     private Layout layout() {
-        int panelWidth = Math.min(510, width - 20);
+        int panelWidth = Math.min(MAX_PANEL_WIDTH, width - 20);
         int panelHeight = Math.min(272, height - 20);
         int panelX = (width - panelWidth) / 2;
         int panelY = (height - panelHeight) / 2;
-        int innerX = panelX + 8;
+        boolean compact = panelWidth < 420;
+        int margin = compact ? 5 : 8;
+        int innerX = panelX + margin;
         int innerY = panelY + 30;
         int innerHeight = panelHeight - 38;
-        int gap = 5;
-        int leftWidth = Math.max(105, panelWidth * 25 / 100);
-        int middleWidth = Math.max(145, panelWidth * 39 / 100);
+        int gap = compact ? 3 : 5;
+        int leftWidth = panelWidth * (compact ? 27 : 25) / 100;
+        int middleWidth = panelWidth * (compact ? 38 : 39) / 100;
         int middleX = innerX + leftWidth + gap;
         int rightX = middleX + middleWidth + gap;
-        int rightWidth = panelWidth - 16 - leftWidth - middleWidth - gap * 2;
+        int rightWidth = panelWidth - margin * 2 - leftWidth - middleWidth - gap * 2;
         return new Layout(
                 panelX,
                 panelY,
@@ -2653,13 +2367,9 @@ public final class HealthScreen extends Screen {
         WoundListLayout woundLayout = woundListLayout(
                 displayedState(),
                 layout.innerHeight - 12,
-                layout.middleWidth - 12,
-                layout.rightWidth - 12
+                layout.middleWidth - 12
         );
         clampWoundScroll(woundLayout);
-        if (!woundLayout.scrollable()) {
-            return null;
-        }
         int viewportTop = layout.innerY + 6 + 16;
         int trackX = layout.middleX + layout.middleWidth - 9;
         int thumbHeight = woundScrollbarThumbHeight(woundLayout);
@@ -2680,9 +2390,6 @@ public final class HealthScreen extends Screen {
             return false;
         }
         woundScrollOffset = clampedOffset;
-        if (panelMode == PanelMode.TREATMENT) {
-            rebuildTreatmentButtons();
-        }
         return true;
     }
 
@@ -2723,9 +2430,7 @@ public final class HealthScreen extends Screen {
 
     @Override
     public void removed() {
-        if (minecraft != null && minecraft.getConnection() != null) {
-            ModNetworking.cancelSkinGraft();
-        }
+        if (panelMode == PanelMode.TREATMENT) requestSelection(null);
         ClientTimingQteState.clear();
         draggingWoundScrollbar = false;
         stopAssistedBreathing();
@@ -2749,7 +2454,7 @@ public final class HealthScreen extends Screen {
             if (interaction != null) {
                 int hitX = interaction.trackX()
                         - (WOUND_SCROLLBAR_HIT_WIDTH - WOUND_SCROLLBAR_TRACK_WIDTH) / 2;
-                if (inside(
+                if (interaction.woundLayout().scrollable() && inside(
                         mouseX,
                         mouseY,
                         hitX,
@@ -2766,6 +2471,22 @@ public final class HealthScreen extends Screen {
                         updateWoundScrollbarDrag(mouseY, interaction);
                     }
                     return true;
+                }
+                if (panelMode == PanelMode.TREATMENT && actorCanAct() && inside(mouseX, mouseY,
+                        interaction.layout().middleX + 6, interaction.viewportTop(),
+                        interaction.woundLayout().contentWidth(), interaction.woundLayout().viewportHeight())) {
+                    int y = interaction.viewportTop() - woundScrollOffset;
+                    for (WoundRow row : interaction.woundLayout().rows()) {
+                        if (mouseY >= y && mouseY < y + row.height() - 3) {
+                            UUID id = row.wound().id();
+                            if (!id.equals(selectedWoundId) && !occupiedWounds.containsKey(id)) {
+                                requestSelection(id);
+                                rebuildTreatmentButtons();
+                            }
+                            return true;
+                        }
+                        y += row.height();
+                    }
                 }
             }
         }
@@ -2794,7 +2515,7 @@ public final class HealthScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalDelta, double delta) {
         WoundScrollInteraction interaction = woundScrollInteraction();
-        if (interaction != null && delta != 0.0D) {
+        if (interaction != null && interaction.woundLayout().scrollable() && delta != 0.0D) {
             Layout layout = interaction.layout();
             int viewportTop = interaction.viewportTop();
             int viewportHeight = interaction.woundLayout().viewportHeight();
@@ -2806,15 +2527,7 @@ public final class HealthScreen extends Screen {
                     layout.middleWidth - 12,
                     viewportHeight
             );
-            boolean overTreatmentButtons = panelMode == PanelMode.TREATMENT && inside(
-                    mouseX,
-                    mouseY,
-                    layout.rightX + 6,
-                    viewportTop,
-                    layout.rightWidth - 12,
-                    viewportHeight
-            );
-            if (overWounds || overTreatmentButtons) {
+            if (overWounds) {
                 int direction = (int) Math.signum(delta);
                 setWoundScrollOffset(
                         woundScrollOffset - direction * WOUND_SCROLL_WHEEL_STEP,
@@ -2848,10 +2561,24 @@ public final class HealthScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE && ClientTimingQteState.press()) {
+        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE
+                && (qteSpaceHeld || ClientTimingQteState.active() != null
+                || (ClientTreatmentState.isActive() && ClientTreatmentState.activeTreatment().procedure().usesQte()))) {
+            // The operating system may repeat a held space immediately into the following arc.
+            if (!qteSpaceHeld) ClientTimingQteState.press();
+            qteSpaceHeld = true;
             return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    @Override
+    public boolean keyReleased(int keyCode, int scanCode, int modifiers) {
+        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE && qteSpaceHeld) {
+            qteSpaceHeld = false;
+            return true;
+        }
+        return super.keyReleased(keyCode, scanCode, modifiers);
     }
 
     private static String oneDecimal(float value) {
@@ -2869,16 +2596,56 @@ public final class HealthScreen extends Screen {
                 : identifier;
     }
 
-    private static void drawColumn(GuiGraphics graphics, int x, int y, int width, int height) {
-        graphics.fill(x, y, x + width, y + height, COLUMN_COLOR);
-        drawBorder(graphics, x, y, width, height, BORDER_COLOR);
+    private void drawHeader(GuiGraphics g, Layout layout) {
+        int left = layout.innerX;
+        int top = layout.panelY + 7;
+        int right = layout.panelX + layout.panelWidth - 10;
+        TraumaUi.cut(g, left, top, 17, 17, 3, TraumaUi.ACCENT);
+        TraumaUi.cross(g, left + 3, top + 3, 11, TraumaUi.INK);
+        Component action = currentAction();
+        int actionWidth = action == null ? 54 : Math.min(layout.panelWidth * 3 / 5, font.width(action) + 14);
+        g.pose().pushPose();
+        g.pose().translate(left + 23, top + 3, 0);
+        g.pose().scale(1.25F, 1.25F, 1);
+        TraumaUi.label(g, font, title, 0, 0, (right - actionWidth - left - 29) * 4 / 5, TITLE_COLOR);
+        g.pose().popPose();
+
+        if (action != null) {
+            int labelWidth = actionWidth - 12;
+            boolean wrap = font.width(action) > labelWidth;
+            int badgeY = wrap ? top - 3 : top;
+            TraumaUi.cut(g, right - actionWidth, badgeY, actionWidth, wrap ? 23 : 17, 2, TraumaUi.RAISED);
+            if (wrap) {
+                drawWrappedWithin(g, action, right - actionWidth + 6, badgeY + 2, labelWidth, WARN_COLOR, badgeY + 23);
+            } else {
+                TraumaUi.center(g, font, action, right - actionWidth + 6, top + 4, labelWidth, WARN_COLOR);
+            }
+            return;
+        }
+
+        // Small ECG signature at the end of the title rail.
+        int mid = top + 8;
+        int end = right - 7;
+        g.fill(end - 44, mid, end - 32, mid + 1, TraumaUi.LINE);
+        int last = 0;
+        for (int column = 0; column < HEADER_WAVE.length; column++) {
+            int next = HEADER_WAVE[column];
+            int x = end - 32 + column;
+            g.fill(x, mid + Math.min(next, last), x + 1, mid + Math.max(next, last) + 1, TraumaUi.ACCENT);
+            last = next;
+        }
+        TraumaUi.cut(g, end + 1, mid - 1, 3, 3, 1, TraumaUi.ACCENT);
     }
 
-    private static void drawBorder(GuiGraphics graphics, int x, int y, int width, int height, int color) {
-        graphics.fill(x, y, x + width, y + 1, color);
-        graphics.fill(x, y + height - 1, x + width, y + height, color);
-        graphics.fill(x, y, x + 1, y + height, color);
-        graphics.fill(x + width - 1, y, x + width, y + height, color);
+    private static final int[] HEADER_WAVE = {
+            0, 0, 0, -1, -2, -2, -1, 0, 0, 0, 1, 1, -3, -7, -2, 4, 5, 1, 0, 0, 0, -1, -2, -2, -1, 0, 0, 0, 0, 0, 0, 0
+    };
+
+    private void section(GuiGraphics g, String name, int x, int y, int w) {
+        Component label = Component.translatable("screen.superficialtrauma.health." + name);
+        TraumaUi.label(g, font, label, x, y, w, TraumaUi.ACCENT);
+        int start = x + font.width(label) + 6;
+        if (start < x + w) g.fill(start, y + 4, x + w, y + 5, TraumaUi.LINE);
     }
 
     private record Layout(
@@ -2908,7 +2675,8 @@ public final class HealthScreen extends Screen {
         }
     }
 
-    private record WoundRow(WoundInstance wound, int height) {
+    private record WoundRow(WoundInstance wound, int height, Component triage, int triageWidth,
+                            List<FormattedCharSequence> nameLines, List<FormattedCharSequence> tagLines) {
     }
 
     private record WoundListLayout(
@@ -2953,14 +2721,6 @@ public final class HealthScreen extends Screen {
         PRALIDOXIME_CHLORIDE,
         CEFTRIAXONE,
         AMOXICILLIN
-    }
-
-    private enum ElectrocardiogramRhythm {
-        NORMAL,
-        TACHYCARDIA,
-        BRADYCARDIA,
-        FIBRILLATION,
-        FLATLINE
     }
 
     private enum PanelMode {

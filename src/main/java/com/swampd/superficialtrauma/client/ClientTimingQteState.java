@@ -13,6 +13,10 @@ public final class ClientTimingQteState {
     private static final long FAILURE_FLASH_DURATION_NANOS = 550_000_000L;
     private static final float RESULT_VOLUME = 0.5F;
     private static TimingQteSnapshot active;
+    private static TimingQteSnapshot next;
+    private static int awaitingResultId;
+    private static float origin;
+    private static float submittedProgress;
     private static TimingQteTimeline timeline;
     private static TimingQteResult predictedResult;
     private static boolean submitted;
@@ -21,20 +25,47 @@ public final class ClientTimingQteState {
     private ClientTimingQteState() {
     }
 
-    public static void start(TimingQteSnapshot snapshot, int leadInTicks) {
-        if (active != null && active.sessionId() == snapshot.sessionId()) return;
+    public static void start(TimingQteSnapshot snapshot, int leadInTicks, TimingQteSnapshot lookahead) {
+        if (active != null && active.sessionId() == snapshot.sessionId()) {
+            // Server confirmation of a locally advanced arc. Do not rewind its clock.
+            next = lookahead;
+            advanceIfHit();
+            return;
+        }
+        clear();
+        next = lookahead;
+        begin(snapshot, leadInTicks);
+    }
+
+    private static void begin(TimingQteSnapshot snapshot, int leadInTicks) {
         active = snapshot;
         timeline = new TimingQteTimeline(leadInTicks);
         predictedResult = null;
         submitted = false;
-        failureFlashStartedAtNanos = 0L;
+    }
+
+    private static void advanceIfHit() {
+        if (next == null || !submitted || predictedResult.failed()) return;
+        awaitingResultId = active.sessionId();
+        origin = (origin + submittedProgress) % 1.0F;
+        begin(next, 0);
+        next = null;
     }
 
     public static void resolve(int sessionId, TimingQteResult result) {
+        if (sessionId == awaitingResultId && awaitingResultId != 0) {
+            awaitingResultId = 0;
+            if (result.failed() || result == TimingQteResult.CANCELLED) {
+                clear();
+                if (result.failed()) feedback(result);
+            }
+            return;
+        }
         if (active == null || active.sessionId() != sessionId) {
             return;
         }
         active = null;
+        next = null;
         timeline = null;
         submitted = false;
         // Local feedback is immediate; the server acknowledgement must not play it twice.
@@ -48,6 +79,10 @@ public final class ClientTimingQteState {
 
     public static boolean submitted() {
         return submitted;
+    }
+
+    public static float origin() {
+        return origin;
     }
 
     public static float failureFlashStrength() {
@@ -94,6 +129,9 @@ public final class ClientTimingQteState {
 
     public static void clear() {
         active = null;
+        next = null;
+        awaitingResultId = 0;
+        origin = 0.0F;
         timeline = null;
         predictedResult = null;
         submitted = false;
@@ -106,9 +144,11 @@ public final class ClientTimingQteState {
             return;
         }
         submitted = true;
+        submittedProgress = elapsedTicks / active.sweepDurationTicks();
         predictedResult = pressed ? active.classifyPress(elapsedTicks) : TimingQteResult.MISSED_FAILURE;
         feedback(predictedResult);
         ModNetworking.submitTimingQte(active.sessionId(), elapsedTicks, pressed);
+        advanceIfHit();
     }
 
     private static void feedback(TimingQteResult result) {

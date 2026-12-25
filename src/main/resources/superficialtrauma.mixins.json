@@ -4,10 +4,15 @@
   "package": "com.swampd.superficialtrauma.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "DownedPlayerPacketLookMixin",
     "EntityCollisionMixin",
-    "LivingEntityPushingMixin"
+    "LivingEntityPushingMixin",
+    "TargetingConditionsMixin",
+    "DragonStrafePlayerPhaseMixin",
+    "TaczBulletMixin"
   ],
   "client": [
+    "client.DownedMouseLookMixin",
     "client.ClientEntityCollisionMixin",
     "client.ClientLivingEntityPushingMixin",
     "client.WorldAudioChannelMixin",

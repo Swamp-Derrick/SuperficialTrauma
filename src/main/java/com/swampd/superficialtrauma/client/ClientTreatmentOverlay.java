@@ -22,10 +22,13 @@ public final class ClientTreatmentOverlay {
                 Component.translatable(active.action().translationKey(active.procedure())),
                 String.format(java.util.Locale.ROOT, "%.1f", ClientTreatmentState.remainingSeconds())
         );
-        int textWidth = minecraft.font.width(message);
-        int x = (width - textWidth) / 2;
-        int y = height - 62;
-        graphics.fill(x - 5, y - 3, x + textWidth + 5, y + minecraft.font.lineHeight + 3, 0xB0000000);
-        graphics.drawString(minecraft.font, message, x, y, 0xFFE3B866, false);
+        int cardWidth = Math.max(1, Math.min(width - 10, minecraft.font.width(message) + 30));
+        int x = (width - cardWidth) / 2;
+        int y = height - 68;
+        int h = minecraft.font.lineHeight + 12;
+        TraumaUi.surface(graphics, x, y, cardWidth, h);
+        graphics.fill(x + 3, y + 3, x + 16, y + h - 3, TraumaUi.RAISED);
+        TraumaUi.cross(graphics, x + 6, y + (h - 7) / 2, 7, TraumaUi.ACCENT);
+        TraumaUi.label(graphics, minecraft.font, message, x + 21, y + 6, cardWidth - 26, TraumaUi.TEXT);
     }
 }

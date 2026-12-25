@@ -64,12 +64,13 @@ public record DowningHitRecord(
         bulletLocation = bulletLocation == null ? BulletHitLocation.UNKNOWN : bulletLocation;
         headFinalDamage = bulletLocation == BulletHitLocation.HEAD && Float.isFinite(headFinalDamage)
                 ? Math.max(0, headFinalDamage) : 0;
-        fatalBrainInjury = fatalBrainInjury && bulletLocation == BulletHitLocation.HEAD && headFinalDamage > 5;
+        // Immutable historical evidence: the live configurable threshold was checked when the hit occurred.
+        // Reapplying a threshold here would erase valid old evidence after a server changes its balance.
+        fatalBrainInjury = fatalBrainInjury && bulletLocation == BulletHitLocation.HEAD && headFinalDamage > 0;
     }
 
     public boolean isBullet() {
-        return damageKind == DamageKind.CGM_LOW_VELOCITY || damageKind == DamageKind.CGM_HIGH_VELOCITY
-                || damageKind == DamageKind.CGM_SHOTGUN || damageKind == DamageKind.CGM_UNCLASSIFIED;
+        return damageKind.isBullet();
     }
 
     public DowningHitRecord withBulletEvidence(BulletHitLocation location, float headDamage, boolean brainInjury) {
@@ -88,10 +89,7 @@ public record DowningHitRecord(
 
     public boolean isRanged() {
         return !"none".equals(projectileEntityId)
-                || damageKind == DamageKind.CGM_LOW_VELOCITY
-                || damageKind == DamageKind.CGM_HIGH_VELOCITY
-                || damageKind == DamageKind.CGM_SHOTGUN
-                || damageKind == DamageKind.CGM_UNCLASSIFIED;
+                || damageKind.isBullet();
     }
 
     public CompoundTag serializeNBT() {

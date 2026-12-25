@@ -8,7 +8,6 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.function.DoubleSupplier;
@@ -55,31 +54,18 @@ final class DefibrillationChargeButton extends AbstractButton {
     @Override
     protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         VisualState state = visualState.get();
-        int background;
-        int border;
-        if (!active && state == VisualState.IDLE) {
-            background = 0xFF292D33;
-            border = 0xFF68717F;
-        } else if (state == VisualState.CHARGING) {
-            background = 0xFF685627;
-            border = 0xFFFFD15C;
-        } else if (state == VisualState.READY) {
-            background = 0xFF2F6542;
-            border = 0xFF83E39A;
-        } else {
-            background = isHoveredOrFocused() ? 0xFF3D5544 : 0xFF35453A;
-            border = isHoveredOrFocused() ? 0xFFE3B866 : 0xFF68717F;
-        }
-
         int x = getX();
         int y = getY();
-        graphics.fill(x, y, x + width, y + height, background);
-        drawBorder(graphics, x, y, width, height, border);
-        if (state == VisualState.CHARGING) {
-            int filled = Mth.clamp((int) Math.round((width - 4) * progress.getAsDouble()), 0, width - 4);
-            graphics.fill(x + 2, y + height - 4, x + 2 + filled, y + height - 2, 0xFFFFD15C);
-        } else if (state == VisualState.READY) {
-            graphics.fill(x + 2, y + height - 4, x + width - 2, y + height - 2, 0xFF83E39A);
+        boolean idle = state == VisualState.IDLE;
+        if (active || !idle) {
+            TraumaUi.tile(graphics, x, y, width, height, isHoveredOrFocused(), state == VisualState.READY);
+        } else {
+            TraumaUi.cut(graphics, x, y, width, height, 2, TraumaUi.BG);
+        }
+        if (!idle) {
+            boolean ready = state == VisualState.READY;
+            TraumaUi.bar(graphics, x + 3, y + height - 4, width - 6, 2,
+                    ready ? 1.0 : progress.getAsDouble(), ready ? TraumaUi.ACCENT : TraumaUi.GOLD);
         }
 
         if (!active && state == VisualState.IDLE) {
@@ -89,14 +75,8 @@ final class DefibrillationChargeButton extends AbstractButton {
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
 
         Font font = Minecraft.getInstance().font;
-        String visibleLabel = font.plainSubstrByWidth(label.get().getString(), Math.max(1, width - 28));
-        graphics.drawCenteredString(
-                font,
-                visibleLabel,
-                x + 17 + (width - 19) / 2,
-                y + 8,
-                !active && state == VisualState.IDLE ? 0xFF777D85 : 0xFFF0F3F6
-        );
+        TraumaUi.center(graphics, font, label.get(), x + 21, y + 8, width - 25,
+                active ? state == VisualState.CHARGING ? TraumaUi.GOLD : TraumaUi.TEXT : TraumaUi.FAINT);
     }
 
     Component tooltip() {
@@ -106,12 +86,5 @@ final class DefibrillationChargeButton extends AbstractButton {
     @Override
     protected void updateWidgetNarration(NarrationElementOutput output) {
         defaultButtonNarrationText(output);
-    }
-
-    private static void drawBorder(GuiGraphics graphics, int x, int y, int width, int height, int color) {
-        graphics.fill(x, y, x + width, y + 1, color);
-        graphics.fill(x, y + height - 1, x + width, y + height, color);
-        graphics.fill(x, y, x + 1, y + height, color);
-        graphics.fill(x + width - 1, y, x + width, y + height, color);
     }
 }

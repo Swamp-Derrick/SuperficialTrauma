@@ -68,6 +68,7 @@ public final class TreatmentPreparationSoundService {
                 > TreatmentMovementRules.MOVEMENT_TOLERANCE_SQUARED
                 || !canPrepare(actor, patient, session.woundId(), session.type())) {
             stop(actor);
+            TreatmentService.cancelActor(actor.getUUID(), TreatmentCancelReason.WOUND_CHANGED);
         }
     }
 
@@ -107,6 +108,8 @@ public final class TreatmentPreparationSoundService {
             TreatmentPreparationType type
     ) {
         if (type == null
+                || !TreatmentService.ownsSelection(actor.getUUID(), patient.getUUID(), woundId)
+                || MedicalActionGuard.isBusy(actor.getUUID())
                 || !actor.isAlive()
                 || actor.isRemoved()
                 || actor.isSpectator()

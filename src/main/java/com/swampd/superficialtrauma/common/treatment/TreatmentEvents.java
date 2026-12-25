@@ -126,6 +126,14 @@ public final class TreatmentEvents {
     }
 
     @SubscribeEvent
+    public static void onDimensionChange(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            cancelAction(player);
+            InspectionService.forgetPlayer(player);
+        }
+    }
+
+    @SubscribeEvent
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             TreatmentService.cancelInvolving(player, TreatmentCancelReason.DISCONNECTED);
@@ -149,7 +157,7 @@ public final class TreatmentEvents {
         InspectionService.clearAll();
     }
 
-    private static void cancelAction(net.minecraft.world.entity.player.Player player) {
+    public static void cancelAction(net.minecraft.world.entity.player.Player player) {
         if (player instanceof ServerPlayer serverPlayer) {
             TreatmentService.cancelInvolving(serverPlayer, TreatmentCancelReason.ACTION);
             TreatmentPreparationSoundService.cancelInvolving(serverPlayer);

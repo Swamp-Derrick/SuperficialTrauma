@@ -43,6 +43,9 @@ public final class DamageEvents {
             armor = ArmorPenetration.snapshot(player);
             preArmorDamage = damage;
         }
+        HitContext(ArmorPenetration.Profile armor, float damage) {
+            this.armor = armor; this.preArmorDamage = damage;
+        }
     }
 
     private DamageEvents() {
@@ -76,16 +79,29 @@ public final class DamageEvents {
                 net.neoforged.neoforge.common.damagesource.DamageContainer.Reduction.ABSORPTION,
                 (container, absorption) -> {
                     float finalDamage = Math.max(0.0F, container.getNewDamage() - absorption);
+                    // Before the one-health clamp and before TACZ merges direct + blast damage:
+                    // acoustic trauma requires >8 actual BLAST damage, not the merged rocket total.
+                    ExplosionFeedbackEvents.finalDamage(player, container.getSource(), finalDamage);
                     var resolved = new net.neoforged.neoforge.common.damagesource.DamageContainer(
                             container.getSource(), finalDamage);
-                    onFinalDamage(new LivingDamageEvent.Pre(player, resolved), hit);
+                    if (!com.swampd.superficialtrauma.common.compat.TaczDamageBatch.capture(player, resolved))
+                        onFinalDamage(new LivingDamageEvent.Pre(player, resolved), hit, player.getHealth(),
+                                GunshotHitLocations.consume(player, container.getSource()));
                     // DamageContainer subtracts absorption after this callback returns.
                     container.setNewDamage(resolved.getNewDamage() + absorption);
                     return absorption;
                 });
     }
 
-    private static void onFinalDamage(LivingDamageEvent.Pre event, HitContext hit) {
+    public static void applyMergedGunHit(ServerPlayer player, DamageSource source, float damage, float healthBefore,
+                                         ArmorPenetration.Profile armor, BulletHitLocation location) {
+        // Actual HP loss was already applied by TACZ. Never replay hurt() or subtract damage again.
+        onFinalDamage(new LivingDamageEvent.Pre(player, new DamageContainer(source, damage)),
+                new HitContext(armor, damage), healthBefore, location);
+    }
+
+    private static void onFinalDamage(LivingDamageEvent.Pre event, HitContext hit, float healthBefore,
+                                      BulletHitLocation hitLocation) {
         if (!(event.getEntity() instanceof ServerPlayer player) || event.getNewDamage() <= 0.0F) {
             return;
         }
@@ -108,7 +124,6 @@ public final class DamageEvents {
                 event.getSource()
         );
         double sourceDistance = attackerDistance(player, event.getSource());
-        BulletHitLocation hitLocation = GunshotHitLocations.consume(player, event.getSource());
         GunshotRegion hitRegion = hitLocation.traumaRegion();
         double armorRating = hit.armor.rating(hitLocation);
         DamageClassification classification = ArmorPenetration.routeNonBullet(original,
@@ -116,6 +131,12 @@ public final class DamageEvents {
         WoundType bulletType = ArmorPenetration.bulletWound(classification.kind());
         boolean bulletPenetrated = bulletType != null
                 && ArmorPenetration.penetrates(ArmorPenetration.bulletPower(bulletType, sourceDistance), armorRating);
+
+        // Use actual health damage (after absorption), before ST's downed-health clamp.
+        // Sub-threshold penetrating hits still give feedback, but armor-stopped hits do not.
+        if (BloodImpactFeedback.shouldShow(classification.kind(), bulletPenetrated, finalDamage)) {
+            ModNetworking.sendBloodLossFeedback(player, finalDamage);
+        }
 
         BodyStateCapability.get(player).ifPresent(bodyState -> {
             bodyState.configureSeriousTrauma(
@@ -150,7 +171,7 @@ public final class DamageEvents {
             }
 
             if (!bodyState.canAct()) {
-                if (classification.kind() == DamageKind.CGM_SHOTGUN) {
+                if (classification.kind().isShotgun()) {
                     ShotgunVolleyAggregator.queueDowningRemainder(player, bodyState, event.getSource(),
                             classification, finalDamage, gameTime, hitLocation, armorRating);
                 }
@@ -175,7 +196,7 @@ public final class DamageEvents {
                 return;
             }
 
-            boolean shotgunPelletQueued = classification.kind() == DamageKind.CGM_SHOTGUN;
+            boolean shotgunPelletQueued = classification.kind().isShotgun();
             WoundUpdateResult gunshotResult = null;
             if (shotgunPelletQueued) {
                 ShotgunVolleyAggregator.queue(
@@ -251,7 +272,7 @@ public final class DamageEvents {
                 );
             }
 
-            boolean lethalHit = DamageDowning.wouldBeFatal(player.getHealth(), finalDamage);
+            boolean lethalHit = DamageDowning.wouldBeFatal(healthBefore, finalDamage);
             if (lethalHit) {
                 event.setNewDamage(DamageDowning.clampToPreserveLife(player.getHealth(), finalDamage));
             }
@@ -335,8 +356,8 @@ public final class DamageEvents {
         return bodyState.applyPenetratingGunshotDamage(
                 woundType,
                 finalDamage,
-                armorRating >= ArmorPenetration.STRONG_ARMOR_RATING,
-                attackerDistance(player, source) <= ArmorPenetration.CLOSE_SHOTGUN_DISTANCE,
+                armorRating >= ArmorPenetration.strongArmorRating(),
+                attackerDistance(player, source) <= ArmorPenetration.closeShotgunDistance(),
                 needsDebridement,
                 classification.ammoId(),
                 gameTime

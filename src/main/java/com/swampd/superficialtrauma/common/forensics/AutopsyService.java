@@ -26,11 +26,6 @@ public final class AutopsyService {
     private static final double MAX_CONTINUE_DISTANCE_SQUARED = 6.0D * 6.0D;
     private static final double ACTION_MOVEMENT_TOLERANCE_SQUARED = 0.12D * 0.12D;
     private static final long PERIODIC_SYNC_TICKS = 10L;
-    private static final float CHECKLIST_QTE_CHANCE_PER_SECOND = MedicalTimingQte.CHANCE_PER_SECOND;
-    private static final long CHECKLIST_QTE_ROLL_INTERVAL_TICKS = MedicalTimingQte.ROLL_INTERVAL_TICKS;
-    private static final long CHECKLIST_QTE_COOLDOWN_TICKS = MedicalTimingQte.COOLDOWN_TICKS;
-    private static final long CHECKLIST_QTE_FINAL_BUFFER_TICKS = MedicalTimingQte.FINAL_BUFFER_TICKS;
-    private static final TimingQteDefinition CHECKLIST_QTE = MedicalTimingQte.DEFINITION;
     private static final Map<UUID, Session> SESSIONS = new HashMap<>();
 
     private AutopsyService() {
@@ -104,7 +99,7 @@ public final class AutopsyService {
         session.activeAction = action;
         session.actionStartPosition = examiner.position();
         session.actionEndGameTime = gameTime + action.durationTicks();
-        session.nextQteRollGameTime = gameTime + CHECKLIST_QTE_ROLL_INTERVAL_TICKS;
+        session.nextQteRollGameTime = gameTime + MedicalTimingQte.ROLL_INTERVAL_TICKS;
         MedicalActionSoundService.start(
                 examiner,
                 null,
@@ -210,17 +205,17 @@ public final class AutopsyService {
         if (session.activeAction != AutopsyAction.CHECKLIST
                 || TimingQteService.hasActive(examiner)
                 || gameTime < session.nextQteRollGameTime
-                || session.actionEndGameTime - gameTime <= CHECKLIST_QTE_FINAL_BUFFER_TICKS) {
+                || session.actionEndGameTime - gameTime <= MedicalTimingQte.finalBufferTicks()) {
             return;
         }
-        session.nextQteRollGameTime = gameTime + CHECKLIST_QTE_ROLL_INTERVAL_TICKS;
-        if (examiner.getRandom().nextFloat() >= CHECKLIST_QTE_CHANCE_PER_SECOND) {
+        session.nextQteRollGameTime = gameTime + MedicalTimingQte.ROLL_INTERVAL_TICKS;
+        if (examiner.getRandom().nextFloat() >= MedicalTimingQte.chancePerSecond()) {
             return;
         }
         UUID expectedCorpseId = session.corpseId;
         TimingQteService.start(
                 examiner,
-                CHECKLIST_QTE,
+                MedicalTimingQte.definition(),
                 (player, result) -> resolveChecklistQte(player, expectedCorpseId, result)
         );
     }
@@ -238,7 +233,7 @@ public final class AutopsyService {
         }
         long gameTime = examiner.serverLevel().getGameTime();
         session.actionEndGameTime = MedicalTimingQte.adjustedDeadline(session.actionEndGameTime, gameTime, result);
-        session.nextQteRollGameTime = gameTime + CHECKLIST_QTE_COOLDOWN_TICKS;
+        session.nextQteRollGameTime = gameTime + MedicalTimingQte.cooldownTicks();
         CorpseEntity corpse = findCorpse(examiner, session.corpseId);
         if (corpse != null) {
             sendReport(examiner, corpse, session, false);

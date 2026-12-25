@@ -36,6 +36,22 @@ neoForge {
         }
         client {
             client()
+            if ((findProperty('enable_loot_sync_smoke') ?: 'false').toBoolean()) {
+                systemProperty 'superficialtrauma.clientSmoke', 'true'
+                systemProperty 'superficialtrauma.lootSyncSmoke', 'true'
+            }
+            if ((findProperty('enable_explosion_feedback_smoke') ?: 'false').toBoolean()) {
+                systemProperty 'superficialtrauma.clientSmoke', 'true'
+                systemProperty 'superficialtrauma.explosionFeedbackSmoke', 'true'
+            }
+            if ((findProperty('enable_tacz_client_smoke') ?: 'false').toBoolean()) {
+                systemProperty 'superficialtrauma.clientSmoke', 'true'
+                systemProperty 'superficialtrauma.taczSmoke', 'true'
+            }
+            if ((findProperty('enable_blood_feedback_smoke') ?: 'false').toBoolean()) {
+                systemProperty 'superficialtrauma.clientSmoke', 'true'
+                systemProperty 'superficialtrauma.bloodFeedbackSmoke', 'true'
+            }
             if ((findProperty('enable_concussion_feedback_smoke') ?: 'false').toBoolean()) {
                 systemProperty 'superficialtrauma.clientSmoke', 'true'
                 systemProperty 'superficialtrauma.concussionFeedbackSmoke', 'true'
@@ -101,6 +117,11 @@ dependencies {
     if (voicechatEnabled) {
         if (!voicechatJar.isFile()) throw new GradleException('Missing optional Simple Voice Chat JAR: ' + voicechatJar)
         localRuntime files(voicechatJar)
+    }
+    if ((findProperty('enable_tacz_mod') ?: 'false').toBoolean()) {
+        def taczJar = file(findProperty('tacz_mod_jar') ?: '../Compatiblemods-1.21.1/tacz-neoforge-1.21.1-1.1.8-hotfix-r7.jar')
+        if (!taczJar.isFile()) throw new GradleException('Missing optional TACZ JAR: ' + taczJar)
+        localRuntime files(taczJar)
     }
 }
 tasks.register('verifyCompatibilityMods') {

@@ -18,7 +18,7 @@ public enum AutopsyAction {
     }
 
     public long durationTicks() {
-        return durationTicks;
+        return com.swampd.superficialtrauma.common.config.BalanceConfig.treatmentTicks(durationTicks);
     }
 
     public static AutopsyAction fromSerializedName(String name) {

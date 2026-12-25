@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentMap;
 public final class VoicechatStates {
     private static final ConcurrentMap<UUID, DownedVoiceState> SERVER = new ConcurrentHashMap<>();
     private static volatile DownedVoiceState client = DownedVoiceState.NORMAL;
+    // Shared symptom filter: max(concussion, transient explosion). Never affects speaking permissions.
     private static volatile float clientConcussionHearing;
 
     private VoicechatStates() {}

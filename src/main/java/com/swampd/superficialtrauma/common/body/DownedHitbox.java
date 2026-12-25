@@ -29,6 +29,7 @@ public final class DownedHitbox {
             return;
         }
         bodyState.downedPoseSnapshot().ifPresent(snapshot -> {
+            DownedOrientation.apply(player, snapshot);
             ensureLowDimensions(player);
             player.setBoundingBox(DownedGeometry.boundingBox(player, snapshot));
         });

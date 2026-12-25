@@ -1,7 +1,10 @@
 package com.swampd.superficialtrauma.common.treatment;
 
 import com.swampd.superficialtrauma.common.body.BodyStateCapability;
+import com.swampd.superficialtrauma.common.medication.MedicationCancelReason;
+import com.swampd.superficialtrauma.common.medication.MedicationService;
 import com.swampd.superficialtrauma.network.ModNetworking;
+import com.swampd.superficialtrauma.network.packet.TreatmentAccessS2CPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
@@ -20,10 +23,7 @@ public final class InspectionService {
     }
 
     public static boolean open(ServerPlayer inspector, int targetEntityId) {
-        TreatmentService.cancelInvolving(inspector, TreatmentCancelReason.ACTION);
-        AirwayService.cancelInvolving(inspector);
-        CprService.cancelInvolving(inspector);
-        DefibrillationService.cancelInvolving(inspector);
+        stopOperator(inspector);
         if (!(inspector.serverLevel().getEntity(targetEntityId) instanceof ServerPlayer patient)
                 || !canInspect(inspector, patient, MAX_OPEN_DISTANCE_SQUARED, true)) {
             return false;
@@ -37,21 +37,19 @@ public final class InspectionService {
     }
 
     public static void close(ServerPlayer inspector, int targetEntityId) {
-        AirwayService.cancelInvolving(inspector);
-        CprService.cancelInvolving(inspector);
-        DefibrillationService.cancelInvolving(inspector);
         InspectionSession session = SESSIONS_BY_INSPECTOR.get(inspector.getUUID());
         if (session != null && session.patientEntityId == targetEntityId) {
             SESSIONS_BY_INSPECTOR.remove(inspector.getUUID());
-            return;
+            stopOperator(inspector);
         }
-        if (session == null) {
-            return;
-        }
-        ServerPlayer patient = playerById(inspector, session.patientId);
-        if (patient != null && patient.getId() == targetEntityId) {
-            SESSIONS_BY_INSPECTOR.remove(inspector.getUUID());
-        }
+    }
+
+    private static void stopOperator(ServerPlayer inspector) {
+        TreatmentService.cancelActor(inspector.getUUID(), TreatmentCancelReason.ACTION);
+        MedicationService.cancelActorOnly(inspector, MedicationCancelReason.ACTION);
+        AirwayService.cancelOperator(inspector);
+        CprService.cancelOperator(inspector);
+        DefibrillationService.cancelOperator(inspector);
     }
 
     public static void tick(ServerPlayer inspector) {
@@ -65,7 +63,7 @@ public final class InspectionService {
                 || patient.position().distanceToSqr(session.patientStartPosition)
                 > TreatmentMovementRules.MOVEMENT_TOLERANCE_SQUARED
                 || !canInspect(inspector, patient, MAX_CONTINUE_DISTANCE_SQUARED, false)) {
-            SESSIONS_BY_INSPECTOR.remove(inspector.getUUID());
+            close(inspector, session.patientEntityId);
             ModNetworking.closeInspection(inspector, session.patientEntityId);
             return;
         }
@@ -80,7 +78,28 @@ public final class InspectionService {
         }
     }
 
+    public static void sendAccess(ServerPlayer viewer, ServerPlayer patient) {
+        UUID viewerId = viewer.getUUID();
+        UUID patientId = patient.getUUID();
+        var selection = TreatmentService.selection(viewerId);
+        UUID selected = selection != null && selection.patientId().equals(patientId) ? selection.woundId() : null;
+        UUID airway = AirwayService.operatorFor(patientId);
+        UUID cpr = CprService.operatorFor(patientId);
+        ModNetworking.sendTreatmentAccess(viewer, new TreatmentAccessS2CPacket(patient.getId(), selected,
+                TreatmentService.otherOwners(patientId, viewerId),
+                airway != null && !airway.equals(viewerId), cpr != null && !cpr.equals(viewerId)));
+    }
+
+    public static void syncAccess(ServerPlayer patient) {
+        syncViewers(patient, false);
+    }
+
     public static void syncPatient(ServerPlayer patient) {
+        syncViewers(patient, true);
+    }
+
+    private static void syncViewers(ServerPlayer patient, boolean includeBody) {
+        sendAccess(patient, patient);
         for (Map.Entry<UUID, InspectionSession> entry : SESSIONS_BY_INSPECTOR.entrySet()) {
             InspectionSession session = entry.getValue();
             if (!session.patientId.equals(patient.getUUID())) {
@@ -90,14 +109,15 @@ public final class InspectionService {
                     ? null
                     : patient.getServer().getPlayerList().getPlayer(entry.getKey());
             if (inspector != null && canInspect(inspector, patient, MAX_CONTINUE_DISTANCE_SQUARED, false)) {
-                sendSnapshot(inspector, patient, session, false);
+                if (includeBody) sendSnapshot(inspector, patient, session, false);
+                sendAccess(inspector, patient);
             }
         }
     }
 
     public static boolean isInspecting(ServerPlayer inspector, int patientEntityId) {
         InspectionSession session = SESSIONS_BY_INSPECTOR.get(inspector.getUUID());
-        if (session == null) {
+        if (session == null || session.patientEntityId != patientEntityId) {
             return false;
         }
         ServerPlayer patient = playerById(inspector, session.patientId);
@@ -106,7 +126,7 @@ public final class InspectionService {
                 || patient.position().distanceToSqr(session.patientStartPosition)
                 > TreatmentMovementRules.MOVEMENT_TOLERANCE_SQUARED
                 || !canInspect(inspector, patient, MAX_CONTINUE_DISTANCE_SQUARED, false)) {
-            SESSIONS_BY_INSPECTOR.remove(inspector.getUUID());
+            close(inspector, session.patientEntityId);
             ModNetworking.closeInspection(inspector, session.patientEntityId);
             return false;
         }
@@ -172,6 +192,7 @@ public final class InspectionService {
             session.lastRevision = bodyState.revision();
             session.lastSyncGameTime = inspector.serverLevel().getGameTime();
             ModNetworking.sendInspectionSnapshot(inspector, patient, bodyState, openScreen);
+            if (openScreen) sendAccess(inspector, patient);
         });
     }
 

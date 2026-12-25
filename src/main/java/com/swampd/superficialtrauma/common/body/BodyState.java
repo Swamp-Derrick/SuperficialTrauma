@@ -1,5 +1,7 @@
 package com.swampd.superficialtrauma.common.body;
 
+import com.swampd.superficialtrauma.common.config.BalanceConfig;
+
 import com.swampd.superficialtrauma.SuperficialTrauma;
 import com.swampd.superficialtrauma.common.damage.DamageClassification;
 import com.swampd.superficialtrauma.common.damage.BulletHitLocation;
@@ -432,9 +434,10 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
                 || location == BulletHitLocation.UNKNOWN) return false;
         boolean eligible = seriousTrauma.enabled()
                 && location == BulletHitLocation.HEAD
-                && Float.isFinite(penetratingHeadDamage) && penetratingHeadDamage > 5.0F;
+                && Float.isFinite(penetratingHeadDamage)
+                && penetratingHeadDamage > BalanceConfig.number(BalanceConfig.HEAD_DEATH_DAMAGE);
         boolean fatal = eligible && !voluntaryDeath && lifeState != BodyLifeState.BRAIN_DEAD
-                && random.getAsDouble() < 0.5D;
+                && random.getAsDouble() < BalanceConfig.number(BalanceConfig.HEAD_DEATH_CHANCE);
         if (eligible) seriousTrauma.addDowningConcussion(expected.gameTime());
         downingHitRecord = expected.withBulletEvidence(location, headDamage, fatal);
         if (fatal) {
@@ -1065,7 +1068,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
         return switch (lifeState) {
             case INCAPACITATED, AWAKENING -> saturatingAdd(
                     currentPhaseTicks,
-                    CARDIAC_ARREST_DURATION_TICKS
+                    BalanceConfig.downedTicks(CARDIAC_ARREST_DURATION_TICKS)
             );
             case CARDIAC_ARREST, VENTRICULAR_FIBRILLATION -> currentPhaseTicks;
             default -> 0L;
@@ -1074,7 +1077,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
 
     public DownedDamageResult applyDownedDamage(float finalDamage, long gameTime) {
         BodyLifeState previousState = lifeState;
-        if (finalDamage <= 0.0F
+        if (!Float.isFinite(finalDamage) || finalDamage <= 0.0F
                 || gameTime < 0L
                 || lifeState == BodyLifeState.ACTIVE
                 || lifeState == BodyLifeState.BRAIN_DEAD) {
@@ -1084,13 +1087,10 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
         if (lifeState == BodyLifeState.AWAKENING) {
             lifeState = BodyLifeState.INCAPACITATED;
             awakeningEndGameTime = -1L;
-            awakeningRetryGameTime = saturatingAdd(gameTime, AWAKENING_DURATION_TICKS);
+            awakeningRetryGameTime = saturatingAdd(gameTime, BalanceConfig.downedTicks(AWAKENING_DURATION_TICKS));
         }
 
-        long shortenedTicks = Math.max(
-                1L,
-                Math.round((double) finalDamage * DOWNED_DAMAGE_TICKS_PER_POINT)
-        );
+        long shortenedTicks = BalanceConfig.downedDamageTicks(finalDamage, DOWNED_DAMAGE_TICKS_PER_POINT);
         if (lifeState == BodyLifeState.INCAPACITATED) {
             ensureBloodOxygenDeadline(gameTime);
             bloodOxygenDeadlineGameTime = Math.max(
@@ -1155,10 +1155,10 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
 
         ensureBloodOxygenDeadline(gameTime);
         long extension = Math.max(0L, elapsedTicks)
-                + (long) completedOxygenPulses * BLOOD_OXYGEN_POINT_DURATION_TICKS;
+                + (long) completedOxygenPulses * BalanceConfig.downedTicks(BLOOD_OXYGEN_POINT_DURATION_TICKS);
         long maximumDeadline = saturatingAdd(
                 gameTime,
-                Math.round((double) MAX_BLOOD_OXYGEN * BLOOD_OXYGEN_POINT_DURATION_TICKS)
+                Math.round((double) MAX_BLOOD_OXYGEN * BalanceConfig.downedTicks(BLOOD_OXYGEN_POINT_DURATION_TICKS))
         );
         bloodOxygenDeadlineGameTime = Math.min(
                 maximumDeadline,
@@ -1166,7 +1166,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
         );
         long remainingTicks = Math.max(0L, bloodOxygenDeadlineGameTime - gameTime);
         bloodOxygen = clamp(
-                (float) Math.ceil(remainingTicks / (double) BLOOD_OXYGEN_POINT_DURATION_TICKS),
+                (float) Math.ceil(remainingTicks / (double) BalanceConfig.downedTicks(BLOOD_OXYGEN_POINT_DURATION_TICKS)),
                 0.0F,
                 MAX_BLOOD_OXYGEN
         );
@@ -1230,11 +1230,15 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
     }
 
     public AwakeningProgression advanceAwakening(float vanillaHealth, long gameTime) {
+        return advanceAwakening(vanillaHealth, 20.0F, gameTime);
+    }
+
+    public AwakeningProgression advanceAwakening(float vanillaHealth, float maximumHealth, long gameTime) {
         if (gameTime < 0L) {
             return AwakeningProgression.unchanged();
         }
         if (lifeState == BodyLifeState.AWAKENING) {
-            if (!meetsAwakeningRequirements(vanillaHealth)) {
+            if (!meetsAwakeningRequirements(vanillaHealth, maximumHealth)) {
                 lifeState = BodyLifeState.INCAPACITATED;
                 awakeningEndGameTime = -1L;
                 markChanged();
@@ -1254,7 +1258,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
         }
         if (lifeState != BodyLifeState.INCAPACITATED
                 || gameTime < awakeningRetryGameTime
-                || !meetsAwakeningRequirements(vanillaHealth)) {
+                || !meetsAwakeningRequirements(vanillaHealth, maximumHealth)) {
             return AwakeningProgression.unchanged();
         }
 
@@ -1266,7 +1270,8 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
     }
 
     public long awakeningDurationTicks() {
-        return seriousTrauma.hasConcussion() ? AWAKENING_DURATION_TICKS * 5 / 4 : AWAKENING_DURATION_TICKS;
+        long base = seriousTrauma.hasConcussion() ? AWAKENING_DURATION_TICKS * 5 / 4 : AWAKENING_DURATION_TICKS;
+        return BalanceConfig.downedTicks(base);
     }
 
     public Optional<UUID> cardiacArrestEventId() {
@@ -1347,7 +1352,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
             lifeState = BodyLifeState.VENTRICULAR_FIBRILLATION;
             ventricularFibrillationEndGameTime = saturatingAdd(
                     gameTime,
-                    VENTRICULAR_FIBRILLATION_DURATION_TICKS
+                    BalanceConfig.downedTicks(VENTRICULAR_FIBRILLATION_DURATION_TICKS)
             );
             markChanged();
             return new CprResult(CprResult.Status.VENTRICULAR_FIBRILLATION, 0, successChance);
@@ -1772,7 +1777,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
                     type,
                     0.0F,
                     gameTime,
-                    gameTime + DAMAGE_WINDOW_TICKS
+                    gameTime + BalanceConfig.damageWindowTicks()
             );
             damageWindows.put(type, pendingWindow);
         }
@@ -1845,7 +1850,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
                 WoundType.BURN,
                 shockDamage,
                 gameTime,
-                gameTime + DAMAGE_WINDOW_TICKS
+                gameTime + BalanceConfig.damageWindowTicks()
         );
         wounds.add(wound);
         upsertWoundHistory(wound, gameTime, false);
@@ -1921,8 +1926,9 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
                 com.swampd.superficialtrauma.common.damage.ArmorPenetration.bulletPower(type, attackerDistance), armorRating);
         if (!penetrated) return applyDamage(WoundType.BLUNT, finalDamage, gameTime);
         return applyPenetratingGunshotDamage(type, finalDamage,
-                armorRating >= com.swampd.superficialtrauma.common.damage.ArmorPenetration.STRONG_ARMOR_RATING,
-                attackerDistance <= 3.0D, needsDebridement, "none", gameTime);
+                armorRating >= com.swampd.superficialtrauma.common.damage.ArmorPenetration.strongArmorRating(),
+                attackerDistance >= 0 && attackerDistance <= com.swampd.superficialtrauma.common.damage.ArmorPenetration.closeShotgunDistance(),
+                needsDebridement, "none", gameTime);
     }
 
     /** Receives ONLY damage from penetrating hits; stopped bullets are a separate blunt instance. */
@@ -1977,7 +1983,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
                 closeRangeShot,
                 needsDebridement,
                 gameTime,
-                gameTime + DAMAGE_WINDOW_TICKS
+                gameTime + BalanceConfig.damageWindowTicks()
         );
         wound.setGunshotAmmoId(mergeAmmo);
         wounds.add(wound);
@@ -2404,7 +2410,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
                 : reason;
         bloodOxygen = INITIAL_INCAPACITATED_BLOOD_OXYGEN;
         bloodOxygenDeadlineGameTime = gameTime
-                + Math.round(INITIAL_INCAPACITATED_BLOOD_OXYGEN * BLOOD_OXYGEN_POINT_DURATION_TICKS);
+                + Math.round(INITIAL_INCAPACITATED_BLOOD_OXYGEN * BalanceConfig.downedTicks(BLOOD_OXYGEN_POINT_DURATION_TICKS));
         brainDeathDeadlineGameTime = -1L;
         cardiacArrestEventId = null;
         accumulatedCprSeconds = 0;
@@ -2418,7 +2424,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
         epinephrineCountdownRemainder = 0;
     }
 
-    private boolean meetsAwakeningRequirements(float vanillaHealth) {
+    private boolean meetsAwakeningRequirements(float vanillaHealth, float maximumHealth) {
         if (!Float.isFinite(vanillaHealth)
                 || infection >= 20.0F
                 || organophosphatePoisoningStage > 0
@@ -2426,15 +2432,16 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
                 || respiratoryDistress() >= RESPIRATORY_DISTRESS_COLLAPSE_THRESHOLD) {
             return false;
         }
+        double healthThreshold = BalanceConfig.awakeningHealthThreshold(collapseReason, maximumHealth);
         return switch (collapseReason) {
             case TRAUMATIC_SHOCK -> pain() < TRAUMATIC_SHOCK_AWAKENING_PAIN_THRESHOLD
-                    && vanillaHealth > 5.0F;
-            case HEMORRHAGIC_SHOCK -> vanillaHealth > 10.0F && allBleedingWoundsControlled();
+                    && vanillaHealth > healthThreshold;
+            case HEMORRHAGIC_SHOCK -> vanillaHealth > healthThreshold && allBleedingWoundsControlled();
             case OVERDOSE -> bloodDrugConcentration <= OVERDOSE_AWAKENING_THRESHOLD;
             case HYPOXIA -> respiratoryDistress() <= RESPIRATORY_DISTRESS_AWAKENING_THRESHOLD
-                    && vanillaHealth > 10.0F;
-            case ORGANOPHOSPHATE_POISONING -> vanillaHealth > 5.0F;
-            case SEPSIS -> infection < 4.0F && vanillaHealth > 5.0F;
+                    && vanillaHealth > healthThreshold;
+            case ORGANOPHOSPHATE_POISONING -> vanillaHealth > healthThreshold;
+            case SEPSIS -> infection < 4.0F && vanillaHealth > healthThreshold;
             default -> false;
         };
     }
@@ -2470,7 +2477,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
         bloodOxygen = POST_RESUSCITATION_BLOOD_OXYGEN;
         bloodOxygenDeadlineGameTime = saturatingAdd(
                 gameTime,
-                Math.round(POST_RESUSCITATION_BLOOD_OXYGEN * BLOOD_OXYGEN_POINT_DURATION_TICKS)
+                Math.round(POST_RESUSCITATION_BLOOD_OXYGEN * BalanceConfig.downedTicks(BLOOD_OXYGEN_POINT_DURATION_TICKS))
         );
         brainDeathDeadlineGameTime = -1L;
         cardiacArrestEventId = null;
@@ -2513,7 +2520,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
             float previousBloodOxygen = bloodOxygen;
             long remainingTicks = Math.max(0L, bloodOxygenDeadlineGameTime - gameTime);
             bloodOxygen = clamp(
-                    (float) Math.ceil(remainingTicks / (double) BLOOD_OXYGEN_POINT_DURATION_TICKS),
+                    (float) Math.ceil(remainingTicks / (double) BalanceConfig.downedTicks(BLOOD_OXYGEN_POINT_DURATION_TICKS)),
                     0.0F,
                     MAX_BLOOD_OXYGEN
             );
@@ -2525,7 +2532,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
                 awakeningEndGameTime = -1L;
                 bloodOxygen = 0.0F;
                 bloodOxygenDeadlineGameTime = -1L;
-                brainDeathDeadlineGameTime = cardiacArrestStart + CARDIAC_ARREST_DURATION_TICKS;
+                brainDeathDeadlineGameTime = cardiacArrestStart + BalanceConfig.downedTicks(CARDIAC_ARREST_DURATION_TICKS);
                 cardiacArrestEventId = UUID.randomUUID();
                 accumulatedCprSeconds = 0;
                 ventricularFibrillationEndGameTime = -1L;
@@ -2560,12 +2567,12 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
         }
         bloodOxygenDeadlineGameTime = gameTime
                 + Math.round((double) clamp(bloodOxygen, 0.0F, MAX_BLOOD_OXYGEN)
-                * BLOOD_OXYGEN_POINT_DURATION_TICKS);
+                * BalanceConfig.downedTicks(BLOOD_OXYGEN_POINT_DURATION_TICKS));
     }
 
     private void ensureBrainDeathDeadline(long gameTime) {
         if (brainDeathDeadlineGameTime < 0L) {
-            brainDeathDeadlineGameTime = gameTime + CARDIAC_ARREST_DURATION_TICKS;
+            brainDeathDeadlineGameTime = gameTime + BalanceConfig.downedTicks(CARDIAC_ARREST_DURATION_TICKS);
         }
         if (cardiacArrestEventId == null) {
             cardiacArrestEventId = UUID.randomUUID();
@@ -2670,11 +2677,11 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
         collapseReason = CollapseReason.HEMORRHAGIC_SHOCK;
         bloodOxygen = 0.0F;
         bloodOxygenDeadlineGameTime = -1L;
-        brainDeathDeadlineGameTime = saturatingAdd(gameTime, CARDIAC_ARREST_DURATION_TICKS);
+        brainDeathDeadlineGameTime = saturatingAdd(gameTime, BalanceConfig.downedTicks(CARDIAC_ARREST_DURATION_TICKS));
         cardiacArrestEventId = UUID.randomUUID();
         accumulatedCprSeconds = 0;
         ventricularFibrillationEndGameTime = rhythm == BodyLifeState.VENTRICULAR_FIBRILLATION
-                ? saturatingAdd(gameTime, VENTRICULAR_FIBRILLATION_DURATION_TICKS)
+                ? saturatingAdd(gameTime, BalanceConfig.downedTicks(VENTRICULAR_FIBRILLATION_DURATION_TICKS))
                 : -1L;
         defibrillationAttemptMask = 0;
         awakeningEndGameTime = -1L;
@@ -2713,7 +2720,7 @@ public final class BodyState implements INBTSerializable<CompoundTag> {
     }
 
     private void addTraumaticPain(float finalDamage, long gameTime) {
-        basePain = clamp(basePain + finalDamage, 0.0F, 30.0F);
+        basePain = clamp(basePain + BalanceConfig.traumaticPain(finalDamage), 0.0F, 30.0F);
         stressEndGameTime = Math.max(stressEndGameTime, gameTime + STRESS_DURATION_TICKS);
         nextPainRecoveryGameTime = stressEndGameTime + PAIN_RECOVERY_INTERVAL_TICKS;
         settleTraumaticShockProtectionPause(gameTime);

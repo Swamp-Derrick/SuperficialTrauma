@@ -21,9 +21,42 @@ public final class TimingQteService {
             TimingQteDefinition definition,
             ResultHandler resultHandler
     ) {
-        if (ACTIVE.containsKey(player.getUUID())) {
-            return false;
-        }
+        if (hasActive(player)) return false;
+        long start = player.serverLevel().getGameTime() + definition.leadInTicks();
+        issue(player, definition, generate(player, definition, start), definition.leadInTicks(), null, resultHandler);
+        return true;
+    }
+
+    /** The client may display one lookahead arc. Only the current session id can score. */
+    public static void startSequence(ServerPlayer player, TimingQteDefinition definition,
+                                     long deadline, SequenceHandler handler) {
+        if (hasActive(player)) return;
+        long start = player.serverLevel().getGameTime() + definition.leadInTicks();
+        issueSegment(player, definition, generate(player, definition, start), definition.leadInTicks(),
+                deadline, handler);
+    }
+
+    private static boolean issueSegment(ServerPlayer player, TimingQteDefinition definition,
+                                        TimingQteSnapshot current, int leadIn, long deadline, SequenceHandler handler) {
+        long now = player.serverLevel().getGameTime();
+        long remaining = deadline - now - leadIn;
+        // Don't offer a target which the needle can't reach before the operation ends.
+        if (remaining < current.successEndTick() || hasActive(player)) return false;
+        TimingQteSnapshot candidate = generate(player, definition, 0);
+        TimingQteSnapshot next = remaining >= current.perfectStartTick() + candidate.successEndTick()
+                ? candidate : null;
+        issue(player, definition, current, leadIn, next, (actor, result) -> {
+            long newDeadline = handler.handle(actor, result);
+            if (next == null || result.failed() || result == TimingQteResult.CANCELLED) return;
+            // Ready/submit for this id will arrive after this handler on the same connection.
+            if (newDeadline <= 0 || !issueSegment(actor, definition, next, 0, newDeadline, handler)) {
+                ModNetworking.sendTimingQteResolved(actor, next.sessionId(), TimingQteResult.CANCELLED);
+            }
+        });
+        return true;
+    }
+
+    private static TimingQteSnapshot generate(ServerPlayer player, TimingQteDefinition definition, long cursorStart) {
         float perfectStart = Mth.lerp(
                 player.getRandom().nextFloat(),
                 definition.earliestPerfectStart(),
@@ -31,24 +64,24 @@ public final class TimingQteService {
         );
         float normalStart = perfectStart + definition.perfectArcWidth();
         float successEnd = normalStart + definition.successArcWidth();
-        int sessionId = nextSessionId();
-        long cursorStart = player.serverLevel().getGameTime() + definition.leadInTicks();
-        TimingQteSnapshot snapshot = new TimingQteSnapshot(
-                sessionId,
+        return new TimingQteSnapshot(
+                nextSessionId(),
                 cursorStart,
                 definition.sweepDurationTicks(),
                 perfectStart,
                 normalStart,
                 successEnd
         );
+    }
+
+    private static void issue(ServerPlayer player, TimingQteDefinition definition, TimingQteSnapshot snapshot,
+                              int leadIn, TimingQteSnapshot next, ResultHandler resultHandler) {
         ACTIVE.put(player.getUUID(), new ActiveSession(
                 snapshot,
-                new TimingQteServerWindow(snapshot, definition.leadInTicks(),
-                        definition.serverResponseGraceTicks(), System.nanoTime()),
+                new TimingQteServerWindow(snapshot, leadIn, definition.serverResponseGraceTicks(), System.nanoTime()),
                 resultHandler
         ));
-        ModNetworking.sendTimingQteStarted(player, snapshot, definition.leadInTicks());
-        return true;
+        ModNetworking.sendTimingQteStarted(player, snapshot, leadIn, next);
     }
 
     public static boolean hasActive(ServerPlayer player) {
@@ -125,6 +158,12 @@ public final class TimingQteService {
     @FunctionalInterface
     public interface ResultHandler {
         void handle(ServerPlayer player, TimingQteResult result);
+    }
+
+    @FunctionalInterface
+    public interface SequenceHandler {
+        /** Return the current deadline to continue, or zero to stop. */
+        long handle(ServerPlayer player, TimingQteResult result);
     }
 
     private record ActiveSession(

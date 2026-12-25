@@ -11,6 +11,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
 
+import javax.annotation.Nullable;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -35,15 +36,20 @@ public final class AirwayService {
             );
             return false;
         }
-        UUID existingActor = ACTOR_BY_PATIENT.get(patient.getUUID());
-        if (existingActor != null && !existingActor.equals(actor.getUUID())) {
+        UUID existingActor = operatorFor(patient.getUUID());
+        if (actor.getUUID().equals(existingActor)) {
+            return true;
+        }
+        if (existingActor != null) {
             actor.displayClientMessage(
                     Component.translatable("message.superficialtrauma.airway.patient_busy"),
                     true
             );
             return false;
         }
-        stopActor(actor.getUUID());
+        if (MedicalActionGuard.isBusy(actor.getUUID()) || TreatmentService.hasSelection(actor.getUUID())) {
+            return false;
+        }
         long gameTime = actor.serverLevel().getGameTime();
         AirwaySession session = new AirwaySession(
                 patient.getUUID(),
@@ -54,7 +60,17 @@ public final class AirwayService {
         SESSION_BY_ACTOR.put(actor.getUUID(), session);
         ACTOR_BY_PATIENT.put(patient.getUUID(), actor.getUUID());
         playBreathingSound(actor, patient);
+        InspectionService.syncPatient(patient);
         return true;
+    }
+
+    public static boolean isVentilating(UUID actorId) {
+        return SESSION_BY_ACTOR.containsKey(actorId);
+    }
+
+    @Nullable
+    public static UUID operatorFor(UUID patientId) {
+        return ACTOR_BY_PATIENT.get(patientId);
     }
 
     public static void stop(ServerPlayer actor, int patientEntityId) {
@@ -64,7 +80,7 @@ public final class AirwayService {
         }
         ServerPlayer patient = player(actor, session.patientId);
         if (patient == null || patient.getId() == patientEntityId) {
-            stopActor(actor.getUUID());
+            stopActor(actor, actor.getUUID());
         }
     }
 
@@ -75,7 +91,7 @@ public final class AirwayService {
         }
         ServerPlayer patient = player(actor, session.patientId);
         if (patient == null || !canContinue(actor, patient)) {
-            stopActor(actor.getUUID());
+            stopActor(actor, actor.getUUID());
             return;
         }
 
@@ -99,7 +115,7 @@ public final class AirwayService {
                 gameTime,
                 publish
         )) {
-            stopActor(actor.getUUID());
+            stopActor(actor, actor.getUUID());
             return;
         }
         if (completedOxygenPulses > 0) {
@@ -115,11 +131,15 @@ public final class AirwayService {
         }
     }
 
+    public static void cancelOperator(ServerPlayer actor) {
+        stopActor(actor, actor.getUUID());
+    }
+
     public static void cancelInvolving(ServerPlayer player) {
-        stopActor(player.getUUID());
+        cancelOperator(player);
         UUID actorId = ACTOR_BY_PATIENT.get(player.getUUID());
         if (actorId != null) {
-            stopActor(actorId);
+            stopActor(player, actorId);
         }
     }
 
@@ -171,10 +191,14 @@ public final class AirwayService {
         MedicalActionSoundService.playOnce(actor, patient, sound);
     }
 
-    private static void stopActor(UUID actorId) {
+    private static void stopActor(ServerPlayer reference, UUID actorId) {
         AirwaySession removed = SESSION_BY_ACTOR.remove(actorId);
         if (removed != null) {
             ACTOR_BY_PATIENT.remove(removed.patientId, actorId);
+            ServerPlayer patient = player(reference, removed.patientId);
+            if (patient != null) {
+                InspectionService.syncPatient(patient);
+            }
         }
     }
 

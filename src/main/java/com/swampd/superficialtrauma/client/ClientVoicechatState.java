@@ -36,12 +36,27 @@ public final class ClientVoicechatState {
         var state = DownedVoiceState.update(body.lifeState(), since, now, previous);
         VoicechatStates.publishClient(state);
         if (!mc.isPaused()) {
-            var concussion = body.seriousTrauma();
-            float amount = ConcussionHearingEnvelope.strength(concussion.hasConcussion(), concussion.concussionStartedAt(), now);
+            // Same filter as concussion; strongest envelope wins, without granting a medical
+            // condition or changing microphone/menu permissions. Blast holds 10s and fades 5s.
+            float amount = hearingStrength(now);
             VoicechatStates.publishConcussionHearing(amount);
             ClientWorldHearing.update(state, now, amount);
         }
         if (state.downed() && isVoicechatScreen(mc.screen)) mc.setScreen(null);
+    }
+
+    private static float hearingStrength(long now) {
+        var concussion = ClientBodyState.snapshot().seriousTrauma();
+        return Math.max(ConcussionHearingEnvelope.strength(concussion.hasConcussion(), concussion.concussionStartedAt(), now),
+                ClientExplosionEffects.hearingStrength());
+    }
+
+    public static void refreshHearing() {
+        var mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null) return;
+        float amount = hearingStrength(mc.level.getGameTime());
+        VoicechatStates.publishConcussionHearing(amount);
+        ClientWorldHearing.symptoms(amount);
     }
 
     @SubscribeEvent

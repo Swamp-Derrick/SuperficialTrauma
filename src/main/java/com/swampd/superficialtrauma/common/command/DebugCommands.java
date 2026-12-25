@@ -302,10 +302,18 @@ public final class DebugCommands {
         ServerPlayer player = context.getSource().getPlayerOrException();
         ItemStack heldStack = player.getMainHandItem();
         if (heldStack.isEmpty()) {
-            context.getSource().sendFailure(Component.literal("Hold an ammunition item in your main hand first."));
+            context.getSource().sendFailure(Component.literal("Hold an ammunition item or a TACZ gun in your main hand first."));
             return 0;
         }
 
+        var tacz = com.swampd.superficialtrauma.common.compat.TaczItemInfo.inspect(heldStack);
+        if (tacz.isPresent()) {
+            var info = tacz.get();
+            var category = com.swampd.superficialtrauma.common.config.TaczConfig.classify(info.ammoId(), info.gunId());
+            context.getSource().sendSuccess(() -> Component.literal("TACZ ammo=" + info.ammoId()
+                    + " gun=" + info.gunId() + " classified=" + category), false);
+            return 1;
+        }
         ResourceLocation itemId = BuiltInRegistries.ITEM.getKey(heldStack.getItem());
         DamageKind kind = CgmAmmoTags.classify(heldStack);
         context.getSource().sendSuccess(() -> Component.literal(

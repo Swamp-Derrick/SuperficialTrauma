@@ -21,6 +21,7 @@ import com.swampd.superficialtrauma.common.sound.MedicalActionSound;
 import com.swampd.superficialtrauma.common.sound.MedicalActionSoundChannel;
 import com.swampd.superficialtrauma.common.treatment.TreatmentPreparationType;
 import com.swampd.superficialtrauma.network.packet.BloodLossFeedbackS2CPacket;
+import com.swampd.superficialtrauma.network.packet.ExplosionFeedbackS2CPacket;
 import com.swampd.superficialtrauma.network.packet.BodyStateSyncS2CPacket;
 import com.swampd.superficialtrauma.network.packet.DownedPoseSyncS2CPacket;
 import com.swampd.superficialtrauma.network.packet.RequestBodyStateC2SPacket;
@@ -32,6 +33,9 @@ import com.swampd.superficialtrauma.network.packet.InspectionSnapshotS2CPacket;
 import com.swampd.superficialtrauma.network.packet.MedicalInspectionNoticeS2CPacket;
 import com.swampd.superficialtrauma.network.packet.RequestInspectionC2SPacket;
 import com.swampd.superficialtrauma.network.packet.StartTreatmentC2SPacket;
+import com.swampd.superficialtrauma.network.packet.SelectWoundC2SPacket;
+import com.swampd.superficialtrauma.network.packet.TreatmentAccessS2CPacket;
+import com.swampd.superficialtrauma.common.treatment.InspectionService;
 import com.swampd.superficialtrauma.network.packet.TreatmentSessionS2CPacket;
 import com.swampd.superficialtrauma.network.packet.AirwayActionC2SPacket;
 import com.swampd.superficialtrauma.network.packet.StartInfusionC2SPacket;
@@ -69,7 +73,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 public final class ModNetworking {
-    private static final String PROTOCOL_VERSION = "1.21.1-3";
+    private static final String PROTOCOL_VERSION = "1.21.1-6";
     private static final long BODY_STATE_REQUEST_COOLDOWN_TICKS = 5L;
     private static final ConcurrentMap<UUID, Long> LAST_BODY_STATE_REQUEST = new ConcurrentHashMap<>();
 
@@ -78,10 +82,13 @@ public final class ModNetworking {
 
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL_VERSION);
+        registrar.playToServer(SelectWoundC2SPacket.TYPE, SelectWoundC2SPacket.STREAM_CODEC, SelectWoundC2SPacket::handle);
+        registrar.playToClient(TreatmentAccessS2CPacket.TYPE, TreatmentAccessS2CPacket.STREAM_CODEC, TreatmentAccessS2CPacket::handle);
         registrar.playToServer(CancelSkinGraftC2SPacket.TYPE, CancelSkinGraftC2SPacket.STREAM_CODEC, CancelSkinGraftC2SPacket::handle);
         registrar.playToClient(BodyStateSyncS2CPacket.TYPE, BodyStateSyncS2CPacket.STREAM_CODEC, BodyStateSyncS2CPacket::handle);
         registrar.playToServer(RequestBodyStateC2SPacket.TYPE, RequestBodyStateC2SPacket.STREAM_CODEC, RequestBodyStateC2SPacket::handle);
         registrar.playToClient(BloodLossFeedbackS2CPacket.TYPE, BloodLossFeedbackS2CPacket.STREAM_CODEC, BloodLossFeedbackS2CPacket::handle);
+        registrar.playToClient(ExplosionFeedbackS2CPacket.TYPE, ExplosionFeedbackS2CPacket.STREAM_CODEC, ExplosionFeedbackS2CPacket::handle);
         registrar.playToClient(DownedPoseSyncS2CPacket.TYPE, DownedPoseSyncS2CPacket.STREAM_CODEC, DownedPoseSyncS2CPacket::handle);
         registrar.playToServer(RequestLootTargetC2SPacket.TYPE, RequestLootTargetC2SPacket.STREAM_CODEC, RequestLootTargetC2SPacket::handle);
         registrar.playToServer(RequestInspectionC2SPacket.TYPE, RequestInspectionC2SPacket.STREAM_CODEC, RequestInspectionC2SPacket::handle);
@@ -192,6 +199,14 @@ public final class ModNetworking {
 
     public static void cancelSkinGraft() {
         PacketDistributor.sendToServer(new CancelSkinGraftC2SPacket());
+    }
+
+    public static void selectWound(int patientEntityId, UUID woundId) {
+        PacketDistributor.sendToServer(new SelectWoundC2SPacket(patientEntityId, woundId));
+    }
+
+    public static void sendTreatmentAccess(ServerPlayer viewer, TreatmentAccessS2CPacket packet) {
+        PacketDistributor.sendToPlayer(viewer, packet);
     }
 
     public static void requestTreatment(
@@ -326,9 +341,10 @@ public final class ModNetworking {
         PacketDistributor.sendToServer(new TimingQteReadyC2SPacket(sessionId));
     }
 
-    public static void sendTimingQteStarted(ServerPlayer player, TimingQteSnapshot snapshot, int leadInTicks) {
+    public static void sendTimingQteStarted(ServerPlayer player, TimingQteSnapshot snapshot, int leadInTicks,
+                                            TimingQteSnapshot next) {
         PacketDistributor.sendToPlayer(player,
-                new TimingQteStartS2CPacket(snapshot, leadInTicks)
+                new TimingQteStartS2CPacket(snapshot, leadInTicks, next)
         );
     }
 
@@ -477,6 +493,10 @@ public final class ModNetworking {
         );
     }
 
+    public static void sendExplosionFeedback(ServerPlayer player, float blurSeconds, boolean hearing) {
+        PacketDistributor.sendToPlayer(player, new ExplosionFeedbackS2CPacket(blurSeconds, hearing));
+    }
+
     public static void syncBodyDragState(Entity target, ServerPlayer dragger, boolean active) {
         if (target == null || dragger == null) {
             return;
@@ -506,6 +526,7 @@ public final class ModNetworking {
     }
 
     public static void handleBodyStateRequest(ServerPlayer player) {
+        InspectionService.sendAccess(player, player);
         long gameTime = player.serverLevel().getGameTime();
         Long previousRequest = LAST_BODY_STATE_REQUEST.get(player.getUUID());
         if (previousRequest != null

@@ -114,7 +114,7 @@ public final class ClientHeartRateSounds {
         breathingSound = null;
     }
 
-    private static int heartbeatIntervalTicks(int level) {
+    static int heartbeatIntervalTicks(int level) {
         return switch (level) {
             case 1 -> 18;
             case 2 -> 15;

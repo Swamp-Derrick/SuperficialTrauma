@@ -9,7 +9,8 @@ public enum TreatmentCancelReason {
     ITEM_MISSING,
     SKILL_MISSING,
     WOUND_CHANGED,
-    DISCONNECTED;
+    DISCONNECTED,
+    SURGERY_FAILED;
 
     public String translationKey() {
         return "message.superficialtrauma.treatment.cancelled." + name().toLowerCase(java.util.Locale.ROOT);

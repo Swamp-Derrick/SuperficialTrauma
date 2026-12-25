@@ -30,11 +30,20 @@ public final class SeriousTraumaClientSmoke {
     private static UUID woundId;
     private static double visualSpeed;
     private static int qtePresses, lastValidatedStage = -1, pixelChecks;
+    private static boolean clickedFirstWound;
+    private static int immediateTransitions;
 
     public static void tick() throws Exception {
         if (failure != null) throw new AssertionError("Serious trauma server probe", failure);
         var mc = Minecraft.getInstance();
         if (++ticks > 3600) throw new AssertionError("Serious trauma client smoke timeout stage " + stage);
+        // Allow the final x4 screen's initialization, previous-screen cleanup and initial snapshots
+        // to settle before performing the genuine client hit-test and sending the selection packet.
+        if (stage == 4 && !clickedFirstWound && ticks % 80 == 40) {
+            require(mc.screen instanceof HealthScreen, "Wound selection must use the open health screen");
+            clickFirstWoundCard((HealthScreen) mc.screen);
+            clickedFirstWound = true;
+        }
         if (ticks % 80 != 1) return;
         var failedShader = ClientConcussionEffects.class.getDeclaredField("shaderFailed");
         failedShader.setAccessible(true);
@@ -61,12 +70,18 @@ public final class SeriousTraumaClientSmoke {
                 mc.options.guiScale().set(stage + 1); mc.resizeDisplay();
                 mc.setScreen(new HealthScreen());
             }
-            case 4 -> server(player -> require(TreatmentService.start(player, player.getId(), woundId,
-                    TreatmentProcedure.CHEST_SEAL, TreatmentAction.APPLY), "Start three-second chest seal"));
+            case 4 -> server(player -> {
+                require(clickedFirstWound && TreatmentService.ownsSelection(player.getUUID(), player.getUUID(), woundId),
+                        "A real client wound-card click reaches and reserves the correct server wound");
+                require(TreatmentService.start(player, player.getId(), woundId, TreatmentProcedure.CHEST_SEAL,
+                        TreatmentAction.APPLY), "Start three-second chest seal on the selected wound");
+            });
             case 5 -> server(player -> {
                 var state = BodyStateCapability.get(player).orElseThrow();
                 require(state.seriousTrauma().sealed(), "Chest seal completes through real service");
                 require(player.getInventory().countItem(ModItems.CHEST_SEAL.get()) == 1, "Consumes exactly one seal");
+                require(TreatmentService.ownsSelection(player.getUUID(), player.getUUID(), woundId),
+                        "The completed seal keeps the selected wound available for follow-up surgery");
                 require(TreatmentService.start(player, player.getId(), woundId, TreatmentProcedure.PNEUMOTHORAX_REPAIR,
                         TreatmentAction.APPLY), "Start repair over chest seal");
             });
@@ -74,8 +89,12 @@ public final class SeriousTraumaClientSmoke {
                 require(TreatmentService.isActorTreating(player.getUUID()), "45-second surgery remains active");
                 TreatmentService.cancelSkinGraft(player);
                 require(!TreatmentService.isActorTreating(player.getUUID()), "Closing QTE surgery cancels repair too");
+                require(!TreatmentService.hasSelection(player.getUUID())
+                                && !TreatmentService.start(player, player.getId(), woundId, TreatmentProcedure.PNEUMOTHORAX_REPAIR,
+                                        TreatmentAction.APPLY), "An interrupted surgery releases the wound and a stale restart is refused");
                 require(player.getInventory().countItem(ModItems.SURGICAL_KIT.get()) == 2
                         && player.getInventory().countItem(ModItems.MEDICAL_GAUZE.get()) == 2, "Cancellation consumes nothing");
+                require(TreatmentService.select(player, player.getId(), woundId), "Select the wound again after interruption");
                 require(TreatmentService.start(player, player.getId(), woundId, TreatmentProcedure.PNEUMOTHORAX_REPAIR,
                         TreatmentAction.APPLY), "Restart actual repair");
             });
@@ -88,7 +107,8 @@ public final class SeriousTraumaClientSmoke {
                     require(!BodyStateCapability.get(player).orElseThrow().seriousTrauma().hasPneumothorax(),
                             "Server clears repaired pneumothorax");
                 });
-                require(qtePresses > 0, "Surgery must actually exercise reusable QTE");
+                require(immediateTransitions >= 5, "The next arc must appear locally before receiving a server reply");
+                require(ClientTimingQteState.active() == null, "A completed operation leaves no QTE");
                 mc.options.guiScale().set(2); mc.resizeDisplay();
                 mc.setScreen(new ProbeScreen("Stationary: ~25% peripheral blur"));
             }
@@ -116,6 +136,20 @@ public final class SeriousTraumaClientSmoke {
         SuperficialTrauma.LOGGER.info("SERIOUS TRAUMA CLIENT STAGE {}", stage);
         stage++;
     }
+    private static void clickFirstWoundCard(HealthScreen health) throws ReflectiveOperationException {
+        var method = HealthScreen.class.getDeclaredMethod("layout");
+        method.setAccessible(true);
+        var layout = method.invoke(health);
+        var x = layout.getClass().getDeclaredMethod("middleX");
+        var y = layout.getClass().getDeclaredMethod("innerY");
+        x.setAccessible(true);
+        y.setAccessible(true);
+        // Inside the body of the first card, clear of the column heading and the scrollbar.
+        int clickX = (int) x.invoke(layout) + 18;
+        int clickY = (int) y.invoke(layout) + 30;
+        require(health.mouseClicked(clickX, clickY, 0), "First wound card accepts a left click at x4 scale");
+        health.mouseReleased(clickX, clickY, 0);
+    }
     @SubscribeEvent
     public static void beforeFrame(RenderFrameEvent.Pre event) throws Exception {
         if (!Boolean.getBoolean("superficialtrauma.seriousTraumaSmoke")) return;
@@ -129,8 +163,23 @@ public final class SeriousTraumaClientSmoke {
         if (active != null && !ClientTimingQteState.submitted()) {
             var field = ClientTimingQteState.class.getDeclaredField("timeline"); field.setAccessible(true);
             var timeline = (TimingQteTimeline) field.get(null);
-            if (timeline.inputElapsed(System.nanoTime()) >= active.normalStartTick() + .5F) {
-                ClientTimingQteState.press(); qtePresses++;
+            float elapsed = timeline.inputElapsed(System.nanoTime());
+            if (elapsed >= active.normalStartTick() + .5F) {
+                var screen = Minecraft.getInstance().screen;
+                int space = org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE;
+                float expectedOrigin = (ClientTimingQteState.origin() + elapsed / active.sweepDurationTicks()) % 1.0F;
+                require(screen.keyPressed(space, 0, 0), "The health panel should accept the spacebar");
+                qtePresses++;
+                var next = ClientTimingQteState.active();
+                if (next != null && next.sessionId() != active.sessionId()) {
+                    require(Math.abs(ClientTimingQteState.origin() - expectedOrigin) < .001F, "Needle must resume at the hit");
+                    require(!ClientTimingQteState.submitted(), "Next arc must be immediately visible");
+                    screen.keyPressed(space, 0, 0);
+                    require(ClientTimingQteState.active() == next && !ClientTimingQteState.submitted(),
+                            "Key repeat must not press the next arc");
+                    immediateTransitions++;
+                }
+                screen.keyReleased(space, 0, 0);
             }
         }
         if (ticks % 80 < 65 || lastScreenshot == stage) return;

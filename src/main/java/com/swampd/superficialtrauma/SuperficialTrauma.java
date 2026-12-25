@@ -27,6 +27,13 @@ public final class SuperficialTrauma {
     public SuperficialTrauma(IEventBus modEventBus, ModContainer container) {
         container.registerConfig(ModConfig.Type.SERVER, CorpseServerConfig.SPEC);
         container.registerConfig(ModConfig.Type.SERVER,
+                com.swampd.superficialtrauma.common.config.TaczConfig.SPEC,
+                com.swampd.superficialtrauma.common.config.TaczConfig.FILE_NAME);
+        container.registerConfig(ModConfig.Type.SERVER,
+                com.swampd.superficialtrauma.common.config.BalanceConfig.SPEC,
+                com.swampd.superficialtrauma.common.config.BalanceConfig.FILE_NAME);
+        modEventBus.addListener(com.swampd.superficialtrauma.common.config.BalanceConfig::onLoad);
+        container.registerConfig(ModConfig.Type.SERVER,
                 com.swampd.superficialtrauma.common.config.SeriousTraumaConfig.SPEC,
                 "superficialtrauma-serious-server.toml");
         BodyStateCapability.register(modEventBus);
@@ -45,6 +52,7 @@ public final class SuperficialTrauma {
     private void onCommonSetup(FMLCommonSetupEvent event) {
         event.enqueueWork(com.swampd.superficialtrauma.common.treatment.TreatmentEvents::registerOptionalGunEvents);
         event.enqueueWork(com.swampd.superficialtrauma.common.damage.GunshotHitLocations::registerOptionalGunEvents);
+        event.enqueueWork(com.swampd.superficialtrauma.common.compat.TaczGunEvents::register);
         LOGGER.info("Superficial Trauma common setup complete");
     }
 

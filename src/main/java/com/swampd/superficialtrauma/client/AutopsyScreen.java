@@ -24,13 +24,11 @@ import java.util.List;
 import java.util.Locale;
 
 public final class AutopsyScreen extends Screen {
-    private static final int BACKGROUND_COLOR = 0xE8171C22;
-    private static final int PANEL_COLOR = 0xF020262E;
-    private static final int BORDER_COLOR = 0xFF76808E;
-    private static final int TEXT_COLOR = 0xFFE7ECF2;
-    private static final int MUTED_COLOR = 0xFFAEB8C5;
-    private static final int ACCENT_COLOR = 0xFFE3B55D;
-    private static final int SUCCESS_COLOR = 0xFF7DDC9A;
+    private static final int TEXT_COLOR = TraumaUi.TEXT;
+    private static final int MUTED_COLOR = TraumaUi.MUTED;
+    private static final int ACCENT_COLOR = TraumaUi.GOLD;
+    private static final int SUCCESS_COLOR = TraumaUi.ACCENT;
+    private static final int EXAM_BUTTON_HEIGHT = 34;
 
     private AutopsyReport report;
     private Button penlightButton;
@@ -53,29 +51,48 @@ public final class AutopsyScreen extends Screen {
 
     @Override
     protected void init() {
-        panelWidth = Math.min(980, Math.max(300, width - 24));
-        panelHeight = Math.min(560, Math.max(220, height - 24));
+        panelWidth = Math.min(680, width - 16);
+        panelHeight = Math.min(360, height - 16);
         panelLeft = (width - panelWidth) / 2;
         panelTop = (height - panelHeight) / 2;
-        operationsWidth = Math.max(140, panelWidth / 3);
-        informationWidth = panelWidth - operationsWidth - 12;
-        operationsLeft = panelLeft + informationWidth + 12;
+        operationsWidth = Math.max(128, panelWidth / 3);
+        informationWidth = panelWidth - operationsWidth - 6;
+        operationsLeft = panelLeft + informationWidth + 6;
 
-        int buttonX = operationsLeft + 14;
-        int buttonWidth = operationsWidth - 28;
-        penlightButton = addRenderableWidget(Button.builder(
-                        Component.translatable("screen.superficialtrauma.autopsy.penlight_button"),
-                        button -> ModNetworking.requestAutopsyAction(report.corpseEntityId(), AutopsyAction.PENLIGHT)
-                )
-                .bounds(buttonX, panelTop + 92, buttonWidth, 28)
-                .build());
-        checklistButton = addRenderableWidget(Button.builder(
-                        Component.translatable("screen.superficialtrauma.autopsy.checklist_button"),
-                        button -> ModNetworking.requestAutopsyAction(report.corpseEntityId(), AutopsyAction.CHECKLIST)
-                )
-                .bounds(buttonX, panelTop + 134, buttonWidth, 28)
-                .build());
+        penlightButton = examinationButton(AutopsyAction.PENLIGHT, ModItems.PUPIL_PENLIGHT.get(), 62);
+        checklistButton = examinationButton(AutopsyAction.CHECKLIST, ModItems.CHECKLIST.get(), 103);
         refreshButtons();
+    }
+
+    private Button examinationButton(AutopsyAction action, Item tool, int offsetY) {
+        ItemStack icon = new ItemStack(tool);
+        return addRenderableWidget(new Button(Button.builder(actionLabel(action),
+                button -> ModNetworking.requestAutopsyAction(report.corpseEntityId(), action))
+                .bounds(operationsLeft + 7, panelTop + offsetY, operationsWidth - 17, EXAM_BUTTON_HEIGHT)) {
+            @Override
+            protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+                int x = getX(), y = getY();
+                boolean hover = active && isHoveredOrFocused();
+                TraumaUi.tile(g, x, y, width, height, hover, active);
+                TraumaUi.slot(g, x + 4, y + 7, 20, 20, hover);
+                g.renderItem(icon, x + 6, y + 9);
+                if (!active) g.fill(x + 5, y + 8, x + 23, y + 26, 0x660C171F);
+                // Keep the full localized name readable next to the icon, including cooldown text.
+                Component caption = Component.literal(getMessage().getString().stripLeading());
+                int available = width - 33;
+                float scale = font.width(caption) > available ? 0.85F : 1.0F;
+                List<FormattedCharSequence> lines = font.split(caption, (int) (available / scale));
+                g.pose().pushPose();
+                g.pose().translate(x + 28, y + (height - lines.size() * font.lineHeight * scale) / 2 + 1, 0);
+                g.pose().scale(scale, scale, 1);
+                int lineY = 0;
+                for (FormattedCharSequence line : lines) {
+                    g.drawString(font, line, 0, lineY, active ? TraumaUi.TEXT : TraumaUi.FAINT, false);
+                    lineY += font.lineHeight;
+                }
+                g.pose().popPose();
+            }
+        });
     }
 
     public boolean isInspecting(int corpseEntityId) {
@@ -108,17 +125,13 @@ public final class AutopsyScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics, mouseX, mouseY, partialTick);
-        graphics.fill(0, 0, width, height, BACKGROUND_COLOR);
-        drawPanel(graphics, panelLeft, panelTop, informationWidth, panelHeight);
-        drawPanel(graphics, operationsLeft, panelTop, operationsWidth, panelHeight);
-
-        graphics.drawCenteredString(
-                font,
-                Component.translatable("screen.superficialtrauma.autopsy.title", report.ownerName()),
-                panelLeft + informationWidth / 2,
-                panelTop + 14,
-                TEXT_COLOR
-        );
+        graphics.fillGradient(0, 0, width, height, 0x66101B24, 0x99304245);
+        TraumaUi.frame(graphics, panelLeft, panelTop, panelWidth, panelHeight);
+        TraumaUi.cross(graphics, panelLeft + 12, panelTop + 12, 11, TraumaUi.ACCENT);
+        TraumaUi.label(graphics, font, Component.translatable("screen.superficialtrauma.autopsy.title",
+                report.ownerName()), panelLeft + 31, panelTop + 13, panelWidth - 44, TraumaUi.TEXT);
+        graphics.hLine(panelLeft + 9, panelLeft + panelWidth - 10, panelTop + 31, TraumaUi.LINE);
+        TraumaUi.surface(graphics, operationsLeft, panelTop + 36, operationsWidth - 4, panelHeight - 42);
         graphics.enableScissor(panelLeft + 2, panelTop + 42,
                 panelLeft + informationWidth - 2, panelTop + panelHeight - 8);
         renderInformation(graphics);
@@ -127,14 +140,12 @@ public final class AutopsyScreen extends Screen {
             int top = panelTop + 44, viewport = informationViewportHeight();
             int thumb = Math.max(12, viewport * viewport / (viewport + informationMaxScroll));
             int thumbTop = top + (int) ((viewport - thumb) * informationScroll / informationMaxScroll);
-            graphics.fill(panelLeft + informationWidth - 8, top, panelLeft + informationWidth - 4, top + viewport, BACKGROUND_COLOR);
-            graphics.fill(panelLeft + informationWidth - 8, thumbTop, panelLeft + informationWidth - 4, thumbTop + thumb, BORDER_COLOR);
+            graphics.fill(panelLeft + informationWidth - 7, top, panelLeft + informationWidth - 4, top + viewport, TraumaUi.LINE);
+            graphics.fill(panelLeft + informationWidth - 7, thumbTop, panelLeft + informationWidth - 4, thumbTop + thumb, TraumaUi.ACCENT);
         }
         renderOperations(graphics);
         renderWidgets(graphics, mouseX, mouseY, partialTick);
 
-        graphics.renderItem(new ItemStack(ModItems.PUPIL_PENLIGHT.get()), operationsLeft + 20, panelTop + 98);
-        graphics.renderItem(new ItemStack(ModItems.CHECKLIST.get()), operationsLeft + 20, panelTop + 140);
         TimingQteRenderer.render(graphics, font, width, height, partialTick);
     }
 
@@ -204,18 +215,11 @@ public final class AutopsyScreen extends Screen {
     }
 
 
-    private static void drawPanelBorder(GuiGraphics graphics, int x, int y, int width, int height) {
-        graphics.hLine(x, x + width - 1, y, BORDER_COLOR);
-        graphics.hLine(x, x + width - 1, y + height - 1, BORDER_COLOR);
-        graphics.vLine(x, y, y + height - 1, BORDER_COLOR);
-        graphics.vLine(x + width - 1, y, y + height - 1, BORDER_COLOR);
-    }
-
     private void renderInformation(GuiGraphics graphics) {
         int x = panelLeft + 14;
         int y = panelTop + 44 - (int) informationScroll;
         int textWidth = informationWidth - 28;
-        graphics.drawString(font, Component.translatable("screen.superficialtrauma.autopsy.information"), x, y, TEXT_COLOR, false);
+        graphics.drawString(font, Component.translatable("screen.superficialtrauma.autopsy.information"), x, y, TraumaUi.ACCENT, false);
         y += 20;
 
         Component deathTime = report.deathAgeTicks() < 0L
@@ -224,7 +228,8 @@ public final class AutopsyScreen extends Screen {
         y = drawWrapped(graphics, deathTime, x, y, textWidth, report.deathAgeTicks() < 0L ? MUTED_COLOR : SUCCESS_COLOR);
         y += 9;
 
-        graphics.drawString(font, Component.translatable("screen.superficialtrauma.autopsy.visible_findings"), x, y, TEXT_COLOR, false);
+        graphics.hLine(x, x + textWidth - 1, y - 5, TraumaUi.LINE);
+        graphics.drawString(font, Component.translatable("screen.superficialtrauma.autopsy.visible_findings"), x, y, TraumaUi.ACCENT, false);
         y += 15;
         List<WoundHistoryEntry> wounds = report.visibleWounds();
         if (wounds.isEmpty()) {
@@ -253,7 +258,9 @@ public final class AutopsyScreen extends Screen {
                                 ? "screen.superficialtrauma.autopsy.healed_trace"
                                 : "screen.superficialtrauma.autopsy.unhealed_trace")
                 );
-                y = drawWrapped(graphics, line, x, y, textWidth, index < 2 ? ACCENT_COLOR : MUTED_COLOR);
+                int lineTop = y;
+                y = drawWrapped(graphics, line, x + 6, y, textWidth - 6, index < 2 ? TEXT_COLOR : MUTED_COLOR);
+                graphics.fill(x, lineTop + 1, x + 2, y - 3, index < 2 ? TraumaUi.GOLD : TraumaUi.LINE);
                 y += 5;
             }
         }
@@ -316,7 +323,8 @@ public final class AutopsyScreen extends Screen {
             boolean administrativeDeath,
             boolean organophosphatePoisoningDeath
     ) {
-        graphics.drawString(font, Component.translatable("screen.superficialtrauma.autopsy.downing_evidence"), x, y, TEXT_COLOR, false);
+        graphics.hLine(x, x + textWidth - 1, y - 5, TraumaUi.LINE);
+        graphics.drawString(font, Component.translatable("screen.superficialtrauma.autopsy.downing_evidence"), x, y, TraumaUi.ACCENT, false);
         y += 15;
         if (administrativeDeath) {
             return drawWrapped(
@@ -383,20 +391,17 @@ public final class AutopsyScreen extends Screen {
     }
 
     private void renderOperations(GuiGraphics graphics) {
-        int x = operationsLeft + 14;
-        int textWidth = operationsWidth - 28;
-        graphics.drawCenteredString(
-                font,
-                Component.translatable("screen.superficialtrauma.autopsy.operations"),
-                operationsLeft + operationsWidth / 2,
-                panelTop + 44,
-                TEXT_COLOR
-        );
-        int statusY = panelTop + 178;
+        int x = operationsLeft + 8;
+        int textWidth = operationsWidth - 19;
+        TraumaUi.label(graphics, font, Component.translatable("screen.superficialtrauma.autopsy.operations"),
+                x, panelTop + 44, textWidth, TraumaUi.ACCENT);
+        int statusY = panelTop + 154;
         if (report.activeAction() != AutopsyAction.NONE) {
             long remainingTicks = minecraft == null || minecraft.level == null
                     ? 0L
                     : Math.max(0L, report.actionEndGameTime() - minecraft.level.getGameTime());
+            TraumaUi.bar(graphics, x, statusY - 8, textWidth, 3,
+                    1.0D - remainingTicks / (double) Math.max(1L, report.activeAction().durationTicks()), TraumaUi.GOLD);
             drawWrapped(
                     graphics,
                     Component.translatable(
@@ -438,7 +443,8 @@ public final class AutopsyScreen extends Screen {
                         "screen.superficialtrauma.autopsy.penlight_button_cooldown",
                         (cooldownTicks + 19L) / 20L
                 )
-                : Component.translatable("screen.superficialtrauma.autopsy.penlight_button"));
+                : actionLabel(AutopsyAction.PENLIGHT));
+        checklistButton.setMessage(actionLabel(AutopsyAction.CHECKLIST));
         penlightButton.active = idle
                 && report.examinerKnowsForensics()
                 && report.examinerHasPenlight()
@@ -447,6 +453,12 @@ public final class AutopsyScreen extends Screen {
                 && report.examinerKnowsForensics()
                 && report.examinerHasChecklist()
                 && !report.detailedAutopsyRevealed();
+    }
+
+    private static Component actionLabel(AutopsyAction action) {
+        String seconds = java.math.BigDecimal.valueOf(action.durationTicks())
+                .divide(java.math.BigDecimal.valueOf(20)).stripTrailingZeros().toPlainString();
+        return Component.translatable("screen.superficialtrauma.autopsy." + action.serializedName() + "_button", seconds);
     }
 
     private long penlightCooldownRemainingTicks() {
@@ -499,11 +511,4 @@ public final class AutopsyScreen extends Screen {
         return y;
     }
 
-    private static void drawPanel(GuiGraphics graphics, int x, int y, int width, int height) {
-        graphics.fill(x, y, x + width, y + height, PANEL_COLOR);
-        graphics.hLine(x, x + width - 1, y, BORDER_COLOR);
-        graphics.hLine(x, x + width - 1, y + height - 1, BORDER_COLOR);
-        graphics.vLine(x, y, y + height - 1, BORDER_COLOR);
-        graphics.vLine(x + width - 1, y, y + height - 1, BORDER_COLOR);
-    }
 }

@@ -70,6 +70,11 @@ public class QteAndWeaponNameGameTests {
             var start = new TimingQteStartS2CPacket(new TimingQteSnapshot(123, 1234567890123L, 26, .28F, .34F, .52F), 10);
             TimingQteStartS2CPacket.STREAM_CODEC.encode(buffer, start);
             helper.assertTrue(start.equals(TimingQteStartS2CPacket.STREAM_CODEC.decode(buffer)), "Start packet preserves lead-in");
+            var chained = new TimingQteStartS2CPacket(start.snapshot(), 0,
+                    new TimingQteSnapshot(124, 0, 26, .41F, .47F, .65F));
+            TimingQteStartS2CPacket.STREAM_CODEC.encode(buffer, chained);
+            helper.assertTrue(chained.equals(TimingQteStartS2CPacket.STREAM_CODEC.decode(buffer)),
+                    "A follow-up carries its preloaded target and no extra lead-in");
             var ready = new TimingQteReadyC2SPacket(123);
             TimingQteReadyC2SPacket.STREAM_CODEC.encode(buffer, ready);
             helper.assertTrue(ready.equals(TimingQteReadyC2SPacket.STREAM_CODEC.decode(buffer)), "Readiness packet round-trip");
@@ -81,17 +86,49 @@ public class QteAndWeaponNameGameTests {
     }
 
     @GameTest(template = "migration_empty")
-    public static void qteCannotResolveTwiceOrAffectAnotherSession(GameTestHelper helper) throws Exception {
+    public static void continuousChecksAcceptOnlyTheCurrentSegmentAndStopOnMiss(GameTestHelper helper) throws Exception {
         var player = SeriousTraumaGameTests.victim(helper);
         var results = new java.util.ArrayList<TimingQteResult>();
-        helper.assertTrue(TimingQteService.start(player, MedicalTimingQte.DEFINITION, (p, r) -> results.add(r)), "Start succeeds");
-        // Inspect just this test player's session id, without exposing a production testing API.
+        // A short sweep keeps the input times inside the server's grace even on the fast GameTest clock.
+        var definition = new TimingQteDefinition(0, 6, .3F, .3F, .06F, .18F, 8);
+        long deadline = player.level().getGameTime() + 900;
+        TimingQteService.startSequence(player, definition, deadline, (p, result) -> {
+            results.add(result);
+            return deadline;
+        });
+        int previous = 0;
+        for (int i = 0; i < 3; i++) {
+            int id = activeSnapshot(player).sessionId();
+            helper.assertTrue(id != previous, "Success issues a new id immediately");
+            TimingQteService.ready(player, id);
+            TimingQteService.submit(player, previous, 0, false);
+            TimingQteService.submit(player, id, i == 0 ? 1.98F : 2.65F, i != 2);
+            previous = id;
+        }
+        helper.assertTrue(!TimingQteService.hasActive(player) && results.equals(java.util.List.of(
+                TimingQteResult.PERFECT, TimingQteResult.SUCCESS, TimingQteResult.MISSED_FAILURE)),
+                "Perfect and ordinary hits chain once each, then a miss stops the sequence");
+        TimingQteService.startSequence(player, definition, player.level().getGameTime() + 1, (p, r) -> deadline);
+        helper.assertTrue(!TimingQteService.hasActive(player), "No check when too little time remains");
+        helper.succeed();
+    }
+
+    private static TimingQteSnapshot activeSnapshot(net.minecraft.server.level.ServerPlayer player) throws Exception {
         var field = TimingQteService.class.getDeclaredField("ACTIVE");
         field.setAccessible(true);
         Object active = ((java.util.Map<?, ?>) field.get(null)).get(player.getUUID());
         var accessor = active.getClass().getDeclaredMethod("snapshot");
         accessor.setAccessible(true);
-        int id = ((TimingQteSnapshot) accessor.invoke(active)).sessionId();
+        return (TimingQteSnapshot) accessor.invoke(active);
+    }
+
+    @GameTest(template = "migration_empty")
+    public static void qteCannotResolveTwiceOrAffectAnotherSession(GameTestHelper helper) throws Exception {
+        var player = SeriousTraumaGameTests.victim(helper);
+        var results = new java.util.ArrayList<TimingQteResult>();
+        helper.assertTrue(TimingQteService.start(player, MedicalTimingQte.DEFINITION, (p, r) -> results.add(r)), "Start succeeds");
+        // Inspect just this test player's session id, without exposing a production testing API.
+        int id = activeSnapshot(player).sessionId();
         TimingQteService.ready(player, id + 1);
         TimingQteService.submit(player, id + 1, 7.3F, true);
         helper.assertTrue(TimingQteService.hasActive(player) && results.isEmpty(), "Wrong session ignored");

@@ -62,6 +62,22 @@ public final class MigrationClientSmoke {
                             .value().createWorldDimensions(), new TitleScreen());
         }
         if (mc.player == null || mc.level == null || !ClientBodyState.hasReceivedSnapshot()) return;
+        if (Boolean.getBoolean("superficialtrauma.lootSyncSmoke")) {
+            LootEquipmentSyncClientSmoke.tick();
+            return;
+        }
+        if (Boolean.getBoolean("superficialtrauma.explosionFeedbackSmoke")) {
+            ExplosionFeedbackClientSmoke.tick();
+            return;
+        }
+        if (Boolean.getBoolean("superficialtrauma.taczSmoke")) {
+            TaczClientSmoke.tick();
+            return;
+        }
+        if (Boolean.getBoolean("superficialtrauma.bloodFeedbackSmoke")) {
+            BloodFeedbackClientSmoke.tick();
+            return;
+        }
         if (Boolean.getBoolean("superficialtrauma.concussionFeedbackSmoke")) {
             ConcussionFeedbackClientSmoke.tick();
             return;
@@ -118,7 +134,13 @@ public final class MigrationClientSmoke {
                 var corpse = ModEntities.CORPSE.get().create(level);
                 var forensicHit = new DowningHitRecord(9, "cgm.bullet", com.swampd.superficialtrauma.common.damage.DamageKind.CGM_LOW_VELOCITY,
                         "test", "cgm:projectile", "cgm:basic_bullet", "minecraft:iron_sword", 12, level.getGameTime())
-                        .withBulletEvidence(com.swampd.superficialtrauma.common.damage.BulletHitLocation.HEAD, 9, true);
+                        .withBulletEvidence(com.swampd.superficialtrauma.common.damage.BulletHitLocation.HEAD, 9, true)
+                        // Shorter translations fit on a single page. Include a long custom weapon name
+                        // so the 4x scroll check also exercises actual overflow in those languages.
+                        .withWeaponDisplayName(Component.Serializer.toJson(Component.literal(
+                                "Field Test Carbine Mk IV / Reconnaissance Edition / Patrol Group Alpha / "
+                                + "Adjustable Stock / Extended Magazine / Compensator / Variable Optical Sight / "
+                                + "Offset Iron Sights / Black Finish / Serial Number ST-420-001"), level.registryAccess()));
                 var forensicHistory = new java.util.ArrayList<WoundHistoryEntry>();
                 for (var type : List.of(WoundType.BLUNT, WoundType.BURN, WoundType.GUNSHOT_HIGH_VELOCITY, WoundType.GUNSHOT_LOW_VELOCITY)) {
                     forensicHistory.add(new WoundHistoryEntry(UUID.randomUUID(), type, 3, 20, 0, 10, -1, false, false));

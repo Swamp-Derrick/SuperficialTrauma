@@ -29,7 +29,8 @@ public final class BloodLossDamage {
                     if (result.applied()) {
                         ModNetworking.syncBodyState(player);
                     }
-                    return result.applied();
+                    // Already downed: never fall back to HP damage, including zero countdown-loss configurations.
+                    return true;
                 })
                 .orElse(false);
 

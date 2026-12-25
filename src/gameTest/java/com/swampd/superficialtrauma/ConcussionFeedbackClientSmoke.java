@@ -118,7 +118,7 @@ public final class ConcussionFeedbackClientSmoke {
         if (Boolean.getBoolean("superficialtrauma.concussionFeedbackSmoke")
                 && event.getSound().getLocation().toString().equals("superficialtrauma:tinnitus")) tinnitusDecoded++;
     }
-    private static void audioHooks(boolean impaired) throws Exception {
+    static void audioHooks(boolean impaired) throws Exception {
         var type = Class.forName("de.maxhenkel.voicechat.plugins.ClientPluginManager");
         Object manager = type.getMethod("instance").invoke(null);
         short[] samples = new short[48000];

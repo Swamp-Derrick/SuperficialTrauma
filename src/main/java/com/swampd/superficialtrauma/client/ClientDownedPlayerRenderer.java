@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.swampd.superficialtrauma.SuperficialTrauma;
 import com.swampd.superficialtrauma.common.body.DownedGeometry;
+import com.swampd.superficialtrauma.common.body.DownedOrientation;
 import com.swampd.superficialtrauma.common.body.DownedPoseSnapshot;
 import com.swampd.superficialtrauma.common.body.DownedPosture;
 import com.swampd.superficialtrauma.common.entity.CorpseEntity;
@@ -56,11 +57,11 @@ public final class ClientDownedPlayerRenderer {
     public static void onRenderPlayerPre(RenderPlayerEvent.Pre event) {
         Player player = event.getEntity();
         DownedPoseSnapshot snapshot = ClientDownedPoses.get(player.getId()).orElse(null);
-        if (snapshot == null
-                || snapshot.posture() == DownedPosture.UNSAFE
-                || isLocalInventoryPreview(player)) {
-            return;
-        }
+        if (snapshot == null || isLocalInventoryPreview(player)) return;
+        // Vanilla renders yaw and pitch from independent previous/current fields. Do not let a late
+        // head-rotation packet or idle movement show through for even a single interpolated frame.
+        DownedOrientation.apply(player, snapshot);
+        if (snapshot.posture() == DownedPosture.UNSAFE) return;
 
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();

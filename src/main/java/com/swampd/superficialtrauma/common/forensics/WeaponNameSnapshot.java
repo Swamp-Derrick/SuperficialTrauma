@@ -16,6 +16,8 @@ public final class WeaponNameSnapshot {
 
     public static String capture(DamageSource source) {
         if (source.getDirectEntity() == null) return "";
+        if (source.getDirectEntity() instanceof com.swampd.superficialtrauma.common.compat.TaczBulletMetadata bullet)
+            return bullet.st$weaponName();
         return CgmProjectileContext.inspect(source)
                 .map(context -> capture(context.weaponStack(), source.getDirectEntity().registryAccess()))
                 .orElse("");

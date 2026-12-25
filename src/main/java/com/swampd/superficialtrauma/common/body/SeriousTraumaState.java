@@ -1,5 +1,7 @@
 package com.swampd.superficialtrauma.common.body;
 
+import com.swampd.superficialtrauma.common.config.BalanceConfig;
+
 import com.swampd.superficialtrauma.common.damage.GunshotRegion;
 import net.minecraft.nbt.CompoundTag;
 
@@ -96,7 +98,7 @@ public final class SeriousTraumaState {
 
     public boolean expire(long gameTime) {
         retiredPools.values().removeIf(pool -> gameTime < pool.start
-                || gameTime - pool.end >= BodyState.DAMAGE_WINDOW_TICKS);
+                || gameTime - pool.end >= BalanceConfig.damageWindowTicks());
         boolean changed = false;
         if (hasConcussion()) {
             if (concussionEndsAt < 0) {
@@ -130,20 +132,20 @@ public final class SeriousTraumaState {
         if (retired != null && gameTime >= retired.start && gameTime < retired.end) {
             pool = retired;
         } else if (pool != null && gameTime < pool.start) {
-            if (pool.lastHit - gameTime >= BodyState.DAMAGE_WINDOW_TICKS) return false;
+            if (pool.lastHit - gameTime >= BalanceConfig.damageWindowTicks()) return false;
             // The first hit arrived through a delayed volley, after another ammunition type.
             pool.start = gameTime;
-            pool.end = gameTime + BodyState.DAMAGE_WINDOW_TICKS;
+            pool.end = gameTime + BalanceConfig.damageWindowTicks();
         } else if (pool == null || gameTime >= pool.end) {
             if (pool != null) retiredPools.put(region, pool);
-            pool = new Pool(0, gameTime, gameTime + BodyState.DAMAGE_WINDOW_TICKS);
+            pool = new Pool(0, gameTime, gameTime + BalanceConfig.damageWindowTicks());
             pools.put(region, pool);
         }
         pool.damage = Math.min(Float.MAX_VALUE, pool.damage + damage);
         pool.lastHit = Math.max(pool.lastHit, gameTime);
         for (Condition condition : Condition.values()) {
             // Strictly greater: 10 head damage / 15 chest damage alone do not trigger a condition.
-            if (condition.region == region && pool.damage > condition.threshold) {
+            if (condition.region == region && BalanceConfig.traumaDamage(pool.damage) > condition.threshold) {
                 if (condition == Condition.CONCUSSION) addDowningConcussion(gameTime);
                 else conditions.add(condition);
             }
@@ -187,7 +189,7 @@ public final class SeriousTraumaState {
             float damage = pool.getFloat("Damage");
             long start = pool.getLong("Start"), end = pool.getLong("End");
             if (Float.isFinite(damage) && damage > 0 && start >= 0 && end > start
-                    && end - start <= BodyState.DAMAGE_WINDOW_TICKS) {
+                    && end - start <= BalanceConfig.MAX_DAMAGE_WINDOW_TICKS) {
                 pools.put(region, new Pool(damage, start, end));
             }
         }

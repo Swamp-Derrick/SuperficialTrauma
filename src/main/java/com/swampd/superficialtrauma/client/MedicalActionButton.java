@@ -56,18 +56,9 @@ final class MedicalActionButton extends AbstractButton {
     protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         int x = getX();
         int y = getY();
-        int border = active
-                ? (isHoveredOrFocused() ? 0xFFE3B866 : 0xFF68717F)
-                : 0xFF68717F;
-        int background = active ? 0xFF35453A : 0xFF292D33;
-        graphics.fill(x, y, x + width, y + height, background);
-        graphics.fill(x, y, x + width, y + 1, border);
-        graphics.fill(x, y + height - 1, x + width, y + height, border);
-        graphics.fill(x, y, x + 1, y + height, border);
-        graphics.fill(x + width - 1, y, x + width, y + height, border);
-
+        TraumaUi.actionSlot(graphics, x, y, active, isHoveredOrFocused(), false);
         if (!active) {
-            RenderSystem.setShaderColor(0.45F, 0.45F, 0.45F, 1.0F);
+            RenderSystem.setShaderColor(0.72F, 0.77F, 0.82F, 1.0F);
         }
         if (iconTexture != null) {
             graphics.blit(iconTexture, x + 3, y + 3, 0, 0, 16, 16, 16, 16);
@@ -76,7 +67,7 @@ final class MedicalActionButton extends AbstractButton {
         }
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
         if (!active) {
-            graphics.fill(x + 2, y + 2, x + 20, y + 20, 0x66000000);
+            graphics.fill(x + 2, y + 2, x + 20, y + 20, 0x5411202B);
         }
     }
 

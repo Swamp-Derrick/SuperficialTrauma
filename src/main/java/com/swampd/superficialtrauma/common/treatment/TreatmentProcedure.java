@@ -105,7 +105,7 @@ public enum TreatmentProcedure {
     }
 
     public long durationTicks() {
-        return durationTicks;
+        return com.swampd.superficialtrauma.common.config.BalanceConfig.treatmentTicks(durationTicks);
     }
 
     public WoundCovering covering() {

@@ -8,6 +8,7 @@ import com.swampd.superficialtrauma.common.sound.MedicalActionSound;
 import com.swampd.superficialtrauma.common.sound.MedicalActionSoundChannel;
 import com.swampd.superficialtrauma.common.sound.MedicalActionSoundService;
 import com.swampd.superficialtrauma.common.treatment.InspectionService;
+import com.swampd.superficialtrauma.common.treatment.MedicalActionGuard;
 import com.swampd.superficialtrauma.common.treatment.TreatmentMovementRules;
 import com.swampd.superficialtrauma.common.treatment.TreatmentService;
 import com.swampd.superficialtrauma.network.ModNetworking;
@@ -19,7 +20,6 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -27,7 +27,6 @@ import java.util.UUID;
 public final class MedicationService {
     private static final double MAX_DISTANCE_SQUARED = 4.5D * 4.5D;
     private static final Map<UUID, MedicationSession> SESSION_BY_ACTOR = new HashMap<>();
-    private static final Map<UUID, UUID> ACTOR_BY_PATIENT = new HashMap<>();
     private static final Map<UUID, InjectionPreparation> PREPARATION_BY_ACTOR = new HashMap<>();
 
     private MedicationService() {
@@ -46,23 +45,19 @@ public final class MedicationService {
             );
             return false;
         }
-        if (isActorAdministering(actor.getUUID()) || TreatmentService.isActorTreating(actor.getUUID())) {
+        if (MedicalActionGuard.isBusy(actor.getUUID()) || TreatmentService.hasSelection(actor.getUUID())) {
             actor.displayClientMessage(
                     Component.translatable("message.superficialtrauma.medication.actor_busy"),
                     true
             );
             return false;
         }
-        if (isPatientReceiving(patient.getUUID()) || TreatmentService.isPatientBeingTreated(patient.getUUID())) {
-            actor.displayClientMessage(
-                    Component.translatable("message.superficialtrauma.medication.patient_busy"),
-                    true
-            );
-            return false;
-        }
         if (type.route() == MedicationRoute.INJECTION) {
             InjectionPreparation preparation = PREPARATION_BY_ACTOR.get(actor.getUUID());
-            if (preparation == null || !preparation.patientId().equals(patient.getUUID())) {
+            if (preparation == null || preparation.patientEntityId() != patientEntityId
+                    || !preparation.patientId().equals(patient.getUUID())
+                    || patient.position().distanceToSqr(preparation.patientStartPosition())
+                    > TreatmentMovementRules.MOVEMENT_TOLERANCE_SQUARED) {
                 actor.displayClientMessage(
                         Component.translatable("message.superficialtrauma.medication.preparation_required"),
                         true
@@ -90,7 +85,6 @@ public final class MedicationService {
         );
         stopInjectionPreparation(actor);
         SESSION_BY_ACTOR.put(actor.getUUID(), session);
-        ACTOR_BY_PATIENT.put(patient.getUUID(), actor.getUUID());
         ModNetworking.sendMedicationStarted(actor, patient.getId(), session);
         sendPatientMedicationNotice(actor, patient, type);
         MedicalActionSoundService.start(
@@ -103,24 +97,29 @@ public final class MedicationService {
     }
 
     public static void setInjectionPreparation(ServerPlayer actor, int patientEntityId, boolean active) {
+        InjectionPreparation current = PREPARATION_BY_ACTOR.get(actor.getUUID());
         if (!active) {
-            stopInjectionPreparation(actor);
+            if (current != null && current.patientEntityId() == patientEntityId) {
+                stopInjectionPreparation(actor);
+            }
             return;
         }
         Entity entity = actor.serverLevel().getEntity(patientEntityId);
         if (!(entity instanceof ServerPlayer patient)
-                || isActorAdministering(actor.getUUID())
-                || TreatmentService.isActorTreating(actor.getUUID())
-                || isPatientReceiving(patient.getUUID())
-                || TreatmentService.isPatientBeingTreated(patient.getUUID())
+                || MedicalActionGuard.isBusy(actor.getUUID())
+                || TreatmentService.hasSelection(actor.getUUID())
                 || !canPrepareInjection(actor, patient)) {
             stopInjectionPreparation(actor);
             return;
         }
+        if (current != null && current.patientId().equals(patient.getUUID())
+                && current.patientEntityId() == patientEntityId) {
+            return; // Duplicate prepare packets must not restart the sound or the movement baseline.
+        }
         stopInjectionPreparation(actor);
         PREPARATION_BY_ACTOR.put(
                 actor.getUUID(),
-                new InjectionPreparation(patient.getUUID(), patient.position())
+                new InjectionPreparation(patient.getUUID(), patientEntityId, patient.position())
         );
         MedicalActionSoundService.start(
                 actor,
@@ -141,7 +140,7 @@ public final class MedicationService {
                 || !isEligibleActor(actor)
                 || !isEligiblePatient(actor, patient, session.type())
                 || !hasRequiredInspection(actor, patient)) {
-            cancelActor(actor.getUUID(), MedicationCancelReason.INVALID_TARGET);
+            cancelActor(actor, MedicationCancelReason.INVALID_TARGET);
             return;
         }
         if (TreatmentMovementRules.interrupts(
@@ -153,7 +152,7 @@ public final class MedicationService {
                 patient.position()
         )) {
             cancelActor(
-                    actor.getUUID(),
+                    actor,
                     session.isSelfMedication()
                             ? MedicationCancelReason.SPRINTING
                             : MedicationCancelReason.MOVEMENT
@@ -161,11 +160,11 @@ public final class MedicationService {
             return;
         }
         if (actor.isUsingItem()) {
-            cancelActor(actor.getUUID(), MedicationCancelReason.ACTION);
+            cancelActor(actor, MedicationCancelReason.ACTION);
             return;
         }
         if (!hasRequiredItems(actor, session.type())) {
-            cancelActor(actor.getUUID(), MedicationCancelReason.ITEM_MISSING);
+            cancelActor(actor, MedicationCancelReason.ITEM_MISSING);
             return;
         }
         if (!session.isSelfMedication()
@@ -181,31 +180,41 @@ public final class MedicationService {
         return SESSION_BY_ACTOR.containsKey(actorId);
     }
 
-    public static boolean isPatientReceiving(UUID patientId) {
-        return ACTOR_BY_PATIENT.containsKey(patientId);
+    public static void cancelActorOnly(ServerPlayer actor, MedicationCancelReason reason) {
+        stopInjectionPreparation(actor);
+        cancelActor(actor, reason);
     }
 
     public static void cancelInvolving(ServerPlayer player, MedicationCancelReason reason) {
-        stopInjectionPreparation(player);
-        cancelActor(player.getUUID(), reason);
-        for (UUID actorId : new ArrayList<>(PREPARATION_BY_ACTOR.keySet())) {
-            InjectionPreparation preparation = PREPARATION_BY_ACTOR.get(actorId);
-            if (preparation != null && preparation.patientId().equals(player.getUUID())) {
-                ServerPlayer actor = player(player, actorId);
-                if (actor != null) {
-                    stopInjectionPreparation(actor);
-                }
+        cancelActorOnly(player, reason);
+        if (PREPARATION_BY_ACTOR.isEmpty() && SESSION_BY_ACTOR.isEmpty()) return;
+        UUID patientId = player.getUUID();
+        var preparingActors = PREPARATION_BY_ACTOR.entrySet().stream()
+                .filter(entry -> entry.getValue().patientId().equals(patientId))
+                .map(Map.Entry::getKey).toList();
+        for (UUID actorId : preparingActors) {
+            ServerPlayer actor = player(player, actorId);
+            if (actor != null) {
+                stopInjectionPreparation(actor);
+            } else {
+                PREPARATION_BY_ACTOR.remove(actorId);
             }
         }
-        UUID actorId = ACTOR_BY_PATIENT.get(player.getUUID());
-        if (actorId != null && !actorId.equals(player.getUUID())) {
-            cancelActor(actorId, reason);
+        var administeringActors = SESSION_BY_ACTOR.values().stream()
+                .filter(session -> session.patientId().equals(patientId))
+                .map(MedicationSession::actorId).toList();
+        for (UUID actorId : administeringActors) {
+            ServerPlayer actor = player(player, actorId);
+            if (actor != null) {
+                cancelActor(actor, reason);
+            } else {
+                SESSION_BY_ACTOR.remove(actorId);
+            }
         }
     }
 
     public static void clearAll() {
         SESSION_BY_ACTOR.clear();
-        ACTOR_BY_PATIENT.clear();
         PREPARATION_BY_ACTOR.clear();
     }
 
@@ -215,13 +224,11 @@ public final class MedicationService {
             return;
         }
         ServerPlayer patient = player(actor, preparation.patientId());
-        if (patient == null
+        if (patient == null || preparation.patientEntityId() != patient.getId()
                 || patient.position().distanceToSqr(preparation.patientStartPosition())
                 > TreatmentMovementRules.MOVEMENT_TOLERANCE_SQUARED
-                || isActorAdministering(actor.getUUID())
-                || TreatmentService.isActorTreating(actor.getUUID())
-                || isPatientReceiving(patient.getUUID())
-                || TreatmentService.isPatientBeingTreated(patient.getUUID())
+                || MedicalActionGuard.isBusy(actor.getUUID())
+                || TreatmentService.hasSelection(actor.getUUID())
                 || !canPrepareInjection(actor, patient)) {
             stopInjectionPreparation(actor);
         }
@@ -238,7 +245,7 @@ public final class MedicationService {
                 || !isEligiblePatient(actor, patient, session.type())
                 || !hasRequiredInspection(actor, patient)
                 || !hasRequiredItems(actor, session.type())) {
-            cancelActor(actor.getUUID(), MedicationCancelReason.INVALID_TARGET);
+            cancelActor(actor, MedicationCancelReason.INVALID_TARGET);
             return;
         }
         boolean patientWasDowned = !state.canAct();
@@ -247,7 +254,7 @@ public final class MedicationService {
                 actor.serverLevel().getGameTime(),
                 patientWasDowned
         )) {
-            cancelActor(actor.getUUID(), MedicationCancelReason.INVALID_TARGET);
+            cancelActor(actor, MedicationCancelReason.INVALID_TARGET);
             return;
         }
         consumeRequiredItems(actor, session.type());
@@ -255,34 +262,19 @@ public final class MedicationService {
             state.recordResuscitationContributor(actor.getUUID(), actor.getGameProfile().getName());
         }
         stopSessionSound(actor, patient);
-        release(session);
+        SESSION_BY_ACTOR.remove(actor.getUUID());
         ModNetworking.sendMedicationCompleted(actor, patient.getId(), session);
         ModNetworking.syncBodyState(patient);
         InspectionService.syncPatient(patient);
     }
 
-    private static void cancelActor(UUID actorId, MedicationCancelReason reason) {
-        MedicationSession session = SESSION_BY_ACTOR.get(actorId);
+    private static void cancelActor(ServerPlayer actor, MedicationCancelReason reason) {
+        MedicationSession session = SESSION_BY_ACTOR.remove(actor.getUUID());
         if (session == null) {
             return;
         }
-        ServerPlayer actor = findOnlinePlayer(session.actorId());
-        ServerPlayer patient = actor == null ? null : player(actor, session.patientId());
-        if (actor != null) {
-            stopSessionSound(actor, patient);
-        }
-        release(session);
-        if (actor != null) {
-            ModNetworking.sendMedicationCancelled(actor, session, reason);
-        }
-    }
-
-    private static void release(MedicationSession session) {
-        SESSION_BY_ACTOR.remove(session.actorId());
-        ACTOR_BY_PATIENT.computeIfPresent(
-                session.patientId(),
-                (ignored, currentActor) -> currentActor.equals(session.actorId()) ? null : currentActor
-        );
+        stopSessionSound(actor, player(actor, session.patientId()));
+        ModNetworking.sendMedicationCancelled(actor, session, reason);
     }
 
     private static void stopInjectionPreparation(ServerPlayer actor) {
@@ -475,11 +467,6 @@ public final class MedicationService {
                 : reference.getServer().getPlayerList().getPlayer(playerId);
     }
 
-    private static ServerPlayer findOnlinePlayer(UUID playerId) {
-        net.minecraft.server.MinecraftServer server = net.neoforged.neoforge.server.ServerLifecycleHooks.getCurrentServer();
-        return server == null ? null : server.getPlayerList().getPlayer(playerId);
-    }
-
-    private record InjectionPreparation(UUID patientId, Vec3 patientStartPosition) {
+    private record InjectionPreparation(UUID patientId, int patientEntityId, Vec3 patientStartPosition) {
     }
 }

@@ -56,7 +56,7 @@ public final class VoicechatAudioProcessor {
             channel.echo += EASING * (target.echo - channel.echo);
             channel.alpha += EASING * (targetAlpha - channel.alpha);
             // Interpolate one PCM packet to avoid clicks; do not exponentially delay the
-            // server-clock-driven 20s hold + 10s linear fade. Never stack attenuation twice.
+            // game-clock-driven symptom hold/linear fade. Never stack attenuation twice.
             double wet = initialConcussion + (concussionAmount - initialConcussion) * (index + 1D) / input.length;
             double gain = Math.min(channel.gain, 1 + (DownedVoiceState.Listening.MUFFLED.gain - 1) * wet);
             double muffle = Math.max(channel.muffle, wet);

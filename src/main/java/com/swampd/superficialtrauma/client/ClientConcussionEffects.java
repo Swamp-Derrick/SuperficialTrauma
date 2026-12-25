@@ -30,16 +30,16 @@ public final class ClientConcussionEffects {
         // A reconnect/initial state packet is not a new injury flash.
         if (ConcussionHearingEnvelope.isNewEpisode(received, previous.seriousTrauma().hasConcussion(), updated.seriousTrauma().hasConcussion())) {
             VISUAL.onset();
-            stopTinnitus();
-            tinnitus = SimpleSoundInstance.forUI(ModSounds.TINNITUS.get(), 1, 1);
-            Minecraft.getInstance().getSoundManager().play(tinnitus);
+            playTinnitus();
         }
-        if (!updated.seriousTrauma().hasConcussion()) stopTinnitus();
+        if (!updated.seriousTrauma().hasConcussion() && ClientExplosionEffects.hearingStrength() == 0) stopTinnitus();
     }
     public static void tick() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) { clear(); return; }
         if (mc.isPaused()) return;
+        ClientExplosionEffects.tick();
+        if (!ClientBodyState.snapshot().seriousTrauma().hasConcussion() && ClientExplosionEffects.hearingStrength() == 0) stopTinnitus();
         Vec3 position = mc.player.position();
         double displacement = lastPosition == null ? 0 : position.distanceTo(lastPosition);
         // Includes passive displacement, but not dimension changes or teleport jumps.
@@ -57,7 +57,9 @@ public final class ClientConcussionEffects {
         boolean active = state.seriousTrauma().hasConcussion()
                 && state.lifeState() != com.swampd.superficialtrauma.common.body.BodyLifeState.BRAIN_DEAD;
         VISUAL.update(mc.isPaused() ? 0 : dt, active, state.pain() <= 0, actualSpeed);
-        if (VISUAL.intensity() < .001 && VISUAL.pulse() == 0 && !active) {
+        ClientExplosionEffects.frame(mc.isPaused() ? 0 : dt);
+        float pulse = Math.max(VISUAL.pulse(), ClientExplosionEffects.pulse());
+        if (VISUAL.intensity() < .001 && pulse == 0 && !active) {
             release();
             return;
         }
@@ -74,10 +76,11 @@ public final class ClientConcussionEffects {
                 height = target.height;
                 chain.resize(width, height);
             }
-            chain.setUniform("BlurRadius", VISUAL.blurRadiusPixels(height));
+            chain.setUniform("BlurRadius", (ConcussionVisualState.SUSTAINED_BLUR_RADIUS
+                    + (ConcussionVisualState.ONSET_BLUR_RADIUS - ConcussionVisualState.SUSTAINED_BLUR_RADIUS) * pulse) * height / 1080F);
             chain.setUniform("ClearRadius", ConcussionVisualState.clearRadius(VISUAL.coverage(), (double) width / height));
             chain.setUniform("Intensity", VISUAL.intensity());
-            chain.setUniform("Pulse", VISUAL.pulse());
+            chain.setUniform("Pulse", pulse);
             RenderSystem.disableBlend();
             RenderSystem.disableDepthTest();
             RenderSystem.resetTextureMatrix();
@@ -98,7 +101,13 @@ public final class ClientConcussionEffects {
     public static void reload() { release(); shaderFailed = false; }
     public static void clear() {
         stopTinnitus();
+        ClientExplosionEffects.clear();
         release(); VISUAL.clear(); lastFrame = 0; lastPosition = null; lastLevel = null; actualSpeed = 0;
+    }
+    public static void playTinnitus() {
+        stopTinnitus(); // Concussion and repeated explosions share one channel, never stack volume.
+        tinnitus = SimpleSoundInstance.forUI(ModSounds.TINNITUS.get(), 1, 1);
+        Minecraft.getInstance().getSoundManager().play(tinnitus);
     }
     private static void stopTinnitus() {
         if (tinnitus != null) { Minecraft.getInstance().getSoundManager().stop(tinnitus); tinnitus = null; }

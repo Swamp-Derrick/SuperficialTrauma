@@ -143,7 +143,7 @@ public enum MedicationType {
     }
 
     public long actionDurationTicks() {
-        return actionDurationTicks;
+        return com.swampd.superficialtrauma.common.config.BalanceConfig.treatmentTicks(actionDurationTicks);
     }
 
     public long effectDurationTicks() {

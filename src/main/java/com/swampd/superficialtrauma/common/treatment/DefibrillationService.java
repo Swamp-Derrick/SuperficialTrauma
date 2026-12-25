@@ -27,6 +27,9 @@ import java.util.UUID;
 
 public final class DefibrillationService {
     public static final long CHARGE_DURATION_TICKS = 2L * 20L;
+    public static long chargeDurationTicks() {
+        return com.swampd.superficialtrauma.common.config.BalanceConfig.treatmentTicks(CHARGE_DURATION_TICKS);
+    }
     private static final double MAX_DISTANCE_SQUARED = 2.5D * 2.5D;
     private static final double BYSTANDER_SHOCK_DISTANCE_SQUARED = 1.0D;
     private static final float BYSTANDER_DAMAGE = 6.0F;
@@ -46,8 +49,12 @@ public final class DefibrillationService {
                 || !canTreat(actor, patient)) {
             return false;
         }
-        UUID existingActor = ACTOR_BY_PATIENT.get(patient.getUUID());
-        if (existingActor != null && !existingActor.equals(actor.getUUID())) {
+        DefibrillationSession existing = SESSION_BY_ACTOR.get(actor.getUUID());
+        if (existing != null) {
+            return existing.patientId.equals(patient.getUUID()) && existing.energy == energy;
+        }
+        if (ACTOR_BY_PATIENT.containsKey(patient.getUUID()) || MedicalActionGuard.isBusy(actor.getUUID())
+                || TreatmentService.hasSelection(actor.getUUID())) {
             return false;
         }
 
@@ -58,11 +65,6 @@ public final class DefibrillationService {
         if (defibrillatorSlot < 0) {
             return false;
         }
-
-        TreatmentService.cancelInvolving(actor, TreatmentCancelReason.ACTION);
-        AirwayService.cancelInvolving(actor);
-        CprService.cancelInvolving(actor);
-        cancelActor(actor.getUUID());
 
         Inventory inventory = actor.getInventory();
         int selectedSlot = inventory.selected;
@@ -78,7 +80,7 @@ public final class DefibrillationService {
                 actor.getUUID(),
                 patient.getUUID(),
                 energy,
-                gameTime + CHARGE_DURATION_TICKS,
+                gameTime + chargeDurationTicks(),
                 actor.position(),
                 patient.position(),
                 selectedSlot,
@@ -96,8 +98,11 @@ public final class DefibrillationService {
             return;
         }
         ServerPlayer patient = player(actor, session.patientId);
-        if (patient == null || patient.getId() != patientEntityId) {
+        if (patient == null) {
             cancelActor(actor.getUUID());
+            return;
+        }
+        if (patient.getId() != patientEntityId) {
             return;
         }
         long gameTime = actor.serverLevel().getGameTime();
@@ -155,8 +160,15 @@ public final class DefibrillationService {
         }
     }
 
+    public static void cancelOperator(ServerPlayer actor) {
+        DefibrillationSession session = SESSION_BY_ACTOR.get(actor.getUUID());
+        if (session != null) {
+            release(actor, session);
+        }
+    }
+
     public static void cancelInvolving(ServerPlayer player) {
-        cancelActor(player.getUUID());
+        cancelOperator(player);
         UUID actorId = ACTOR_BY_PATIENT.get(player.getUUID());
         if (actorId != null) {
             cancelActor(actorId);

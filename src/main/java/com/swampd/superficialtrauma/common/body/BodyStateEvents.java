@@ -193,7 +193,7 @@ public final class BodyStateEvents {
             if (result.bleedingDamage() > 0.0F && serverPlayer.isAlive()) {
                 BloodLossDamage.apply(serverPlayer, result.bleedingDamage());
             }
-            AwakeningProgression awakening = bodyState.advanceAwakening(serverPlayer.getHealth(), gameTime);
+            AwakeningProgression awakening = bodyState.advanceAwakening(serverPlayer.getHealth(), serverPlayer.getMaxHealth(), gameTime);
             updateAwakeningRecoverySpeed(serverPlayer, bodyState, gameTime);
             updateEpinephrineEffects(serverPlayer, bodyState, gameTime);
             updateOrganophosphateEffects(serverPlayer, bodyState, gameTime);

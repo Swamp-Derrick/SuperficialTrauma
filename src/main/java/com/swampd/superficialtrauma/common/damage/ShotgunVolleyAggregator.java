@@ -55,6 +55,9 @@ public final class ShotgunVolleyAggregator {
         long projectileSpawnGameTime = directEntity == null
                 ? gameTime
                 : gameTime - Math.max(0, directEntity.tickCount);
+        // TACZ creates a projectile for each pellet; all pellets of one discharge share this token.
+        if (directEntity instanceof com.swampd.superficialtrauma.common.compat.TaczBulletMetadata bullet
+                && bullet.st$dischargeId() != 0) projectileSpawnGameTime = bullet.st$dischargeId();
         return new ShotgunVolleyAccumulator.VolleyKey(
                 victim.getUUID(),
                 shooter == null ? UNKNOWN_SHOOTER_ID : shooter.getUUID(),

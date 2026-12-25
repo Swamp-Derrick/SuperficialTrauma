@@ -1,6 +1,7 @@
 package com.swampd.superficialtrauma.client;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 
@@ -17,6 +18,7 @@ public final class ClientBloodLossOverlay {
     }
 
     public static void trigger(float amount) {
+        if (!Float.isFinite(amount) || amount <= 0) return;
         SPOTS.clear();
         int count = amount >= 1.0F ? 3 : 2;
         for (int i = 0; i < count; i++) {
@@ -43,12 +45,20 @@ public final class ClientBloodLossOverlay {
         float life = Mth.clamp((remainingTicks - partialTick) / DISPLAY_TICKS, 0.0F, 1.0F);
         float fade = Mth.clamp(life * 1.35F, 0.0F, 1.0F);
         int shortSide = Math.min(screenWidth, screenHeight);
+        graphics.flush();
+        var vertices = graphics.bufferSource().getBuffer(RenderType.gui());
+        var pose = graphics.pose().last().pose();
         for (BloodSpot spot : SPOTS) {
             int centerX = Math.round(spot.x * screenWidth);
             int centerY = Math.round(spot.y * screenHeight);
             int radius = Math.max(8, Math.round(spot.radius * shortSide));
-            drawBlurredCircle(graphics, centerX, centerY, radius, spot.opacity * fade);
+            for (BloodSpatterShape.Vertex vertex : spot.shape.vertices()) {
+                int alpha = Mth.clamp(Math.round(vertex.alpha() * spot.opacity * fade * 255), 0, 255);
+                vertices.addVertex(pose, centerX + vertex.x() * radius, centerY + vertex.y() * radius, 0)
+                        .setColor(alpha << 24 | vertex.rgb());
+            }
         }
+        graphics.flush();
     }
 
     public static void clear() {
@@ -68,42 +78,11 @@ public final class ClientBloodLossOverlay {
                 x,
                 y,
                 0.025F + RANDOM.nextFloat() * 0.020F,
-                0.62F + RANDOM.nextFloat() * 0.18F
+                0.62F + RANDOM.nextFloat() * 0.18F,
+                new BloodSpatterShape(RANDOM.nextLong())
         );
     }
 
-    private static void drawBlurredCircle(
-            GuiGraphics graphics,
-            int centerX,
-            int centerY,
-            int radius,
-            float opacity
-    ) {
-        drawCircle(graphics, centerX, centerY, radius + 5, color(opacity * 0.08F));
-        drawCircle(graphics, centerX, centerY, radius + 2, color(opacity * 0.13F));
-        drawCircle(graphics, centerX, centerY, radius, color(opacity * 0.22F));
-        drawCircle(graphics, centerX, centerY, Math.max(2, radius - 4), color(opacity * 0.18F));
-    }
-
-    private static void drawCircle(GuiGraphics graphics, int centerX, int centerY, int radius, int color) {
-        int radiusSquared = radius * radius;
-        for (int offsetY = -radius; offsetY <= radius; offsetY++) {
-            int halfWidth = (int) Math.sqrt(radiusSquared - offsetY * offsetY);
-            graphics.fill(
-                    centerX - halfWidth,
-                    centerY + offsetY,
-                    centerX + halfWidth + 1,
-                    centerY + offsetY + 1,
-                    color
-            );
-        }
-    }
-
-    private static int color(float alpha) {
-        int alphaByte = Mth.clamp(Math.round(alpha * 255.0F), 0, 255);
-        return alphaByte << 24 | 0x790909;
-    }
-
-    private record BloodSpot(float x, float y, float radius, float opacity) {
+    private record BloodSpot(float x, float y, float radius, float opacity, BloodSpatterShape shape) {
     }
 }

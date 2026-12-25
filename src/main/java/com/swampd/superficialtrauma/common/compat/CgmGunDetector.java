@@ -4,7 +4,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 
 /**
- * Detects CGM guns without a hard compile-time dependency. CGM add-ons normally subclass the same GunItem class.
+ * Detects supported guns without a hard compile-time dependency (CGM add-ons and TACZ gun packs).
  */
 public final class CgmGunDetector {
     private static final String CGM_GUN_ITEM_CLASS = "com.mrcrayfish.guns.item.GunItem";
@@ -18,7 +18,8 @@ public final class CgmGunDetector {
         }
         Item item = stack.getItem();
         for (Class<?> type = item.getClass(); type != null; type = type.getSuperclass()) {
-            if (CGM_GUN_ITEM_CLASS.equals(type.getName())) {
+            if (CGM_GUN_ITEM_CLASS.equals(type.getName())
+                    || "com.tacz.guns.api.item.gun.AbstractGunItem".equals(type.getName())) {
                 return true;
             }
         }

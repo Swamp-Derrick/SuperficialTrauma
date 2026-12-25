@@ -56,8 +56,8 @@ public final class ShotgunVolleyAccumulator {
                 com.swampd.superficialtrauma.common.wound.WoundType.GUNSHOT_SHOTGUN, attackerDistance), armorValue);
         if (penetrated) {
             volley.penetratingFinalDamage += finalDamage;
-            volley.penetratedStrongArmor |= armorValue >= ArmorPenetration.STRONG_ARMOR_RATING;
-            volley.penetratingCloseRange |= attackerDistance >= 0 && attackerDistance <= ArmorPenetration.CLOSE_SHOTGUN_DISTANCE;
+            volley.penetratedStrongArmor |= armorValue >= ArmorPenetration.strongArmorRating();
+            volley.penetratingCloseRange |= attackerDistance >= 0 && attackerDistance <= ArmorPenetration.closeShotgunDistance();
             if (location != null && location.traumaRegion() != null)
                 volley.regionalHits.add(new RegionalHit(location.traumaRegion(), finalDamage, gameTime));
         } else {

@@ -21,8 +21,10 @@ public final class ClientWorldHearing {
     public static void update(DownedVoiceState state, long gameTime) { update(state, gameTime, 0); }
     public static void update(DownedVoiceState state, long gameTime, float concussion) {
         downedProfile = downedProfile.approach(WorldHearingProfile.target(state, gameTime));
-        profile = downedProfile.withConcussion(concussion);
+        symptoms(concussion);
     }
+    /** Packet-triggered symptoms start immediately without advancing the downed easing clock twice. */
+    public static void symptoms(float amount) { profile = downedProfile.withConcussion(amount); }
     public static void reset() { profile = downedProfile = WorldHearingProfile.CLEAR; }
 
     @SubscribeEvent public static void staticSound(PlaySoundSourceEvent event) { classify(event); }

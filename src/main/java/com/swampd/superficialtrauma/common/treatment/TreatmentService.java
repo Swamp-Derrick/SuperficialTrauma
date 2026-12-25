@@ -2,8 +2,8 @@ package com.swampd.superficialtrauma.common.treatment;
 
 import com.swampd.superficialtrauma.common.body.BodyState;
 import com.swampd.superficialtrauma.common.body.BodyStateCapability;
-import com.swampd.superficialtrauma.common.medication.MedicationService;
 import com.swampd.superficialtrauma.common.qte.MedicalTimingQte;
+import com.swampd.superficialtrauma.common.qte.TimingQteResult;
 import com.swampd.superficialtrauma.common.qte.TimingQteService;
 import com.swampd.superficialtrauma.common.sound.MedicalActionSound;
 import com.swampd.superficialtrauma.common.sound.MedicalActionSoundChannel;
@@ -24,10 +24,65 @@ import java.util.UUID;
 public final class TreatmentService {
     private static final double MAX_TREATMENT_DISTANCE_SQUARED = 4.5D * 4.5D;
     private static final Map<UUID, TreatmentSession> SESSION_BY_ACTOR = new HashMap<>();
-    private static final Map<UUID, UUID> ACTOR_BY_PATIENT = new HashMap<>();
-    private static final Map<UUID, Long> NEXT_QTE_ROLL = new HashMap<>();
+    private static final WoundSelections SELECTIONS = new WoundSelections();
+    private static final Map<UUID, Long> SURGERY_RETRY_AT = new HashMap<>();
 
     private TreatmentService() {
+    }
+
+    public static boolean hasSelection(UUID actorId) {
+        return SELECTIONS.get(actorId) != null;
+    }
+
+    public static boolean ownsSelection(UUID actorId, UUID patientId, UUID woundId) {
+        return SELECTIONS.owns(actorId, patientId, woundId);
+    }
+
+    static WoundSelections.Selection selection(UUID actorId) {
+        return SELECTIONS.get(actorId);
+    }
+
+    static Map<UUID, String> otherOwners(UUID patientId, UUID viewerId) {
+        return SELECTIONS.otherOwners(patientId, viewerId);
+    }
+
+    public static boolean select(ServerPlayer actor, int patientEntityId, UUID woundId) {
+        UUID actorId = actor.getUUID();
+        var previous = SELECTIONS.get(actorId);
+        if (woundId == null) {
+            if (previous != null && previous.patientEntityId() == patientEntityId) {
+                cancelActor(actorId, TreatmentCancelReason.ACTION);
+            }
+            return true;
+        }
+        if (!(actor.serverLevel().getEntity(patientEntityId) instanceof ServerPlayer patient)
+                || !isEligibleActor(actor) || !isEligiblePatient(actor, patient)) {
+            if (previous != null && previous.patientEntityId() == patientEntityId) {
+                cancelActor(actorId, TreatmentCancelReason.INVALID_TARGET);
+            }
+            return false;
+        }
+        if (previous != null && previous.matches(patient.getUUID(), woundId)
+                && previous.patientEntityId() == patientEntityId) {
+            if (selectionInterrupted(actor, patient, previous)
+                    || BodyStateCapability.get(patient).flatMap(state -> state.wound(woundId)).isEmpty()) {
+                cancelActor(actorId, TreatmentCancelReason.WOUND_CHANGED);
+                return false;
+            }
+            InspectionService.sendAccess(actor, patient);
+            return true;
+        }
+        // Release the old procedure (including any QTE) even if another medic wins the next wound.
+        if (previous != null) cancelActor(actorId, TreatmentCancelReason.ACTION);
+        if (MedicalActionGuard.isBusy(actorId) || actor.isUsingItem() || (actor == patient && actor.isSprinting())
+                || BodyStateCapability.get(patient).flatMap(state -> state.wound(woundId)).isEmpty()
+                || !SELECTIONS.claim(new WoundSelections.Selection(actorId, actor.getGameProfile().getName(),
+                        patient.getUUID(), patientEntityId, woundId, actor.position(), patient.position()))) {
+            InspectionService.sendAccess(actor, patient);
+            return false;
+        }
+        InspectionService.syncAccess(patient);
+        return true;
     }
 
     public static boolean start(
@@ -48,8 +103,7 @@ public final class TreatmentService {
             return false;
         }
 
-        if (SESSION_BY_ACTOR.containsKey(actor.getUUID())
-                || MedicationService.isActorAdministering(actor.getUUID())) {
+        if (MedicalActionGuard.isBusy(actor.getUUID()) || TimingQteService.hasActive(actor)) {
             actor.displayClientMessage(
                     Component.translatable("message.superficialtrauma.treatment.actor_busy"),
                     true
@@ -57,8 +111,8 @@ public final class TreatmentService {
             return false;
         }
 
-        UUID existingActor = ACTOR_BY_PATIENT.get(patient.getUUID());
-        if (existingActor != null || MedicationService.isPatientReceiving(patient.getUUID())) {
+        if (!ownsSelection(actor.getUUID(), patient.getUUID(), woundId)) {
+            InspectionService.sendAccess(actor, patient);
             actor.displayClientMessage(
                     Component.translatable("message.superficialtrauma.treatment.patient_busy"),
                     true
@@ -66,6 +120,12 @@ public final class TreatmentService {
             return false;
         }
 
+        // A start may arrive between the movement packet and the next player tick.
+        var selection = SELECTIONS.get(actor.getUUID());
+        if (selection.patientEntityId() != patientEntityId || selectionInterrupted(actor, patient, selection)) {
+            cancelActor(actor.getUUID(), TreatmentCancelReason.ACTION);
+            return false;
+        }
         Optional<BodyState> bodyState = BodyStateCapability.get(patient);
         Optional<WoundInstance> wound = bodyState.flatMap(state -> state.wound(woundId));
         if (wound.isEmpty() || !procedure.isApplicable(wound.get(), action)) {
@@ -99,16 +159,13 @@ public final class TreatmentService {
                 action,
                 gameTime,
                 gameTime + procedure.durationTicks(),
-                actor.position(),
-                patient.position()
+                selection.actorStart(),
+                selection.patientStart()
         );
         TreatmentPreparationSoundService.stop(actor);
         SESSION_BY_ACTOR.put(actor.getUUID(), session);
-        if (procedure.usesQte()) {
-            NEXT_QTE_ROLL.put(actor.getUUID(), gameTime + MedicalTimingQte.ROLL_INTERVAL_TICKS);
-        }
-        ACTOR_BY_PATIENT.put(patient.getUUID(), actor.getUUID());
         ModNetworking.sendTreatmentStarted(actor, patient.getId(), session);
+        if (procedure.usesQte()) startSurgerySequence(actor, session, false);
         sendPatientActionNotice(actor, patient, procedure);
         MedicalActionSound sound = medicalSoundFor(procedure);
         if (sound != null) {
@@ -122,7 +179,25 @@ public final class TreatmentService {
         return true;
     }
 
+    private static boolean selectionInterrupted(ServerPlayer actor, ServerPlayer patient,
+                                                WoundSelections.Selection selection) {
+        return actor.isUsingItem() || TreatmentMovementRules.interrupts(actor == patient, actor.isSprinting(),
+                selection.actorStart(), actor.position(), selection.patientStart(), patient.position());
+    }
+
     public static void tick(ServerPlayer actor) {
+        var selection = SELECTIONS.get(actor.getUUID());
+        if (selection == null) return;
+        if (!isActorTreating(actor.getUUID())) {
+            ServerPlayer patient = player(actor, selection.patientId());
+            if (patient == null || patient.getId() != selection.patientEntityId()
+                    || !isEligibleActor(actor) || !isEligiblePatient(actor, patient)
+                    || selectionInterrupted(actor, patient, selection)
+                    || BodyStateCapability.get(patient).flatMap(state -> state.wound(selection.woundId())).isEmpty()) {
+                cancelActor(actor.getUUID(), TreatmentCancelReason.INVALID_TARGET);
+            }
+            return;
+        }
         tick(actor, true);
     }
 
@@ -175,45 +250,44 @@ public final class TreatmentService {
         if (actor.serverLevel().getGameTime() % 10L == 0L) {
             sendPatientActionNotice(actor, patient, session.procedure());
         }
-        if (allowCompletion && !TimingQteService.hasActive(actor)
-                && actor.serverLevel().getGameTime() >= session.endsGameTime()) {
+        if (!allowCompletion || TimingQteService.hasActive(actor)) return;
+        long now = actor.serverLevel().getGameTime();
+        if (now >= session.endsGameTime()) {
             complete(actor, patient, session);
-        } else if (session.procedure().usesQte()) {
-            maybeStartSurgeryQte(actor, session);
+        } else {
+            Long retryAt = SURGERY_RETRY_AT.get(actor.getUUID());
+            if (retryAt != null && now >= retryAt) {
+                SURGERY_RETRY_AT.remove(actor.getUUID());
+                startSurgerySequence(actor, session, true);
+            }
         }
     }
 
-    private static void maybeStartSurgeryQte(ServerPlayer actor, TreatmentSession expected) {
+    private static void startSurgerySequence(ServerPlayer actor, TreatmentSession session, boolean retry) {
+        if (!MedicalTimingQte.enabled()) return;
+        TimingQteService.startSequence(actor, MedicalTimingQte.definition(), session.endsGameTime(),
+                (player, result) -> onSurgeryResult(player, session, retry, result));
+    }
+
+    private static long onSurgeryResult(ServerPlayer actor, TreatmentSession expected,
+                                        boolean retry, TimingQteResult result) {
+        UUID id = actor.getUUID();
+        if (SESSION_BY_ACTOR.get(id) != expected || result == TimingQteResult.CANCELLED) return 0;
+        // Revalidate movement, materials, skill and wound without completing or issuing another QTE.
+        tick(actor, false);
+        if (SESSION_BY_ACTOR.get(id) != expected) return 0;
+        if (!result.failed()) return expected.endsGameTime();
+        if (retry) {
+            cancelActor(id, TreatmentCancelReason.SURGERY_FAILED);
+            return 0;
+        }
         long now = actor.serverLevel().getGameTime();
-        if (TimingQteService.hasActive(actor)
-                || now < NEXT_QTE_ROLL.getOrDefault(actor.getUUID(), Long.MAX_VALUE)
-                || expected.endsGameTime() - now <= MedicalTimingQte.FINAL_BUFFER_TICKS) {
-            return;
-        }
-        NEXT_QTE_ROLL.put(actor.getUUID(), now + MedicalTimingQte.ROLL_INTERVAL_TICKS);
-        if (actor.getRandom().nextFloat() >= MedicalTimingQte.CHANCE_PER_SECOND) {
-            return;
-        }
-        TimingQteService.start(actor, MedicalTimingQte.DEFINITION, (player, result) -> {
-            if (SESSION_BY_ACTOR.get(player.getUUID()) != expected) {
-                return;
-            }
-            // Revalidate movement, materials and wound before applying a QTE result.
-            NEXT_QTE_ROLL.put(player.getUUID(), player.serverLevel().getGameTime() + MedicalTimingQte.COOLDOWN_TICKS);
-            tick(player, false);
-            if (SESSION_BY_ACTOR.get(player.getUUID()) != expected) {
-                return;
-            }
-            long gameTime = player.serverLevel().getGameTime();
-            TreatmentSession updated = expected.withDeadline(
-                    MedicalTimingQte.adjustedDeadline(expected.endsGameTime(), gameTime, result));
-            SESSION_BY_ACTOR.put(player.getUUID(), updated);
-            NEXT_QTE_ROLL.put(player.getUUID(), gameTime + MedicalTimingQte.COOLDOWN_TICKS);
-            ServerPlayer patient = player(player, updated.patientId());
-            if (patient != null) {
-                ModNetworking.sendTreatmentStarted(player, patient.getId(), updated);
-            }
-        });
+        TreatmentSession extended = expected.withDeadline(
+                expected.endsGameTime() + MedicalTimingQte.SURGERY_FAILURE_PENALTY_TICKS);
+        SESSION_BY_ACTOR.put(id, extended);
+        SURGERY_RETRY_AT.put(id, now + MedicalTimingQte.SURGERY_RETRY_TICKS);
+        ModNetworking.sendTreatmentStarted(actor, SELECTIONS.get(id).patientEntityId(), extended);
+        return 0;
     }
 
     public static void cancelSkinGraft(ServerPlayer actor) {
@@ -227,21 +301,13 @@ public final class TreatmentService {
         return SESSION_BY_ACTOR.containsKey(actorId);
     }
 
-    public static boolean isPatientBeingTreated(UUID patientId) {
-        return ACTOR_BY_PATIENT.containsKey(patientId);
-    }
-
     public static boolean isSelfTreating(UUID actorId) {
         TreatmentSession session = SESSION_BY_ACTOR.get(actorId);
         return session != null && session.isSelfTreatment();
     }
 
     public static void cancelInvolving(ServerPlayer player, TreatmentCancelReason reason) {
-        cancelActor(player.getUUID(), reason);
-        UUID actorId = ACTOR_BY_PATIENT.get(player.getUUID());
-        if (actorId != null && !actorId.equals(player.getUUID())) {
-            cancelActor(actorId, reason);
-        }
+        for (UUID actorId : SELECTIONS.involving(player.getUUID())) cancelActor(actorId, reason);
     }
 
     public static void clearAll() {
@@ -250,9 +316,9 @@ public final class TreatmentService {
                 TimingQteService.forgetPlayer(session.actorId());
             }
         }
-        NEXT_QTE_ROLL.clear();
+        SURGERY_RETRY_AT.clear();
         SESSION_BY_ACTOR.clear();
-        ACTOR_BY_PATIENT.clear();
+        SELECTIONS.clear();
     }
 
     private static void complete(ServerPlayer actor, ServerPlayer patient, TreatmentSession session) {
@@ -321,24 +387,23 @@ public final class TreatmentService {
         InspectionService.syncPatient(patient);
     }
 
-    private static void cancelActor(UUID actorId, TreatmentCancelReason reason) {
+    static void cancelActor(UUID actorId, TreatmentCancelReason reason) {
+        var selection = SELECTIONS.release(actorId);
+        if (selection == null) return;
         TreatmentSession session = SESSION_BY_ACTOR.get(actorId);
-        if (session == null) {
-            return;
+        ServerPlayer actor = findOnlinePlayer(actorId);
+        ServerPlayer patient = findOnlinePlayer(selection.patientId());
+        if (actor != null) TreatmentPreparationSoundService.stop(actor);
+        if (session != null) {
+            if (actor != null) stopTreatmentSound(actor, patient, session);
+            release(session);
+            if (actor != null) ModNetworking.sendTreatmentCancelled(actor, session, reason);
         }
-        ServerPlayer actor = findOnlinePlayer(session.actorId());
-        ServerPlayer patient = actor == null ? null : player(actor, session.patientId());
-        if (actor != null) {
-            stopTreatmentSound(actor, patient, session);
-        }
-        release(session);
-        if (actor != null) {
-            ModNetworking.sendTreatmentCancelled(actor, session, reason);
-        }
+        if (patient != null) InspectionService.syncAccess(patient);
     }
 
     private static void release(TreatmentSession session) {
-        NEXT_QTE_ROLL.remove(session.actorId());
+        SURGERY_RETRY_AT.remove(session.actorId());
         if (session.procedure().usesQte()) {
             ServerPlayer actor = findOnlinePlayer(session.actorId());
             if (actor != null) {
@@ -348,10 +413,6 @@ public final class TreatmentService {
             }
         }
         SESSION_BY_ACTOR.remove(session.actorId());
-        ACTOR_BY_PATIENT.computeIfPresent(
-                session.patientId(),
-                (ignored, currentActor) -> currentActor.equals(session.actorId()) ? null : currentActor
-        );
     }
 
     private static void stopTreatmentSound(

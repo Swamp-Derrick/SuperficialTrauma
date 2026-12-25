@@ -31,7 +31,10 @@ public final class CorpseEquipmentTransfer {
         }
         if (equipped > 0) {
             looter.getInventory().setChanged();
-            looter.inventoryMenu.broadcastChanges();
+            // While looting, the client ignores individual inventory-menu armor updates
+            // (container 0 is not open). A full inventory packet is applied regardless
+            // of the active menu and also keeps the server's remote-slot cache in sync.
+            looter.inventoryMenu.broadcastFullState();
             corpseInventory.setChanged();
         }
         return equipped;

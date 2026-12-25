@@ -17,7 +17,22 @@ public final class DamageClassifier {
 
     public static DamageClassification classify(Player patient, DamageSource source) {
         if (source.is(DamageTypeTags.IS_EXPLOSION)) {
+            if (source.getDirectEntity() instanceof com.swampd.superficialtrauma.common.compat.TaczBulletMetadata bullet) {
+                return new DamageClassification(com.swampd.superficialtrauma.common.wound.WoundType.EXPLOSION,
+                        DamageKind.EXPLOSION, "tacz_explosion", "tacz:bullet",
+                        String.valueOf(bullet.st$ammoId()), String.valueOf(bullet.st$gunId()));
+            }
             return DamageClassification.explosion("explosion");
+        }
+
+        if (source.getDirectEntity() instanceof com.swampd.superficialtrauma.common.compat.TaczBulletMetadata bullet) {
+            String ammo = String.valueOf(bullet.st$ammoId());
+            String gun = String.valueOf(bullet.st$gunId());
+            var category = com.swampd.superficialtrauma.common.config.TaczConfig.classify(ammo, gun);
+            return new DamageClassification(category.kind == DamageKind.EXPLOSION
+                    ? com.swampd.superficialtrauma.common.wound.WoundType.EXPLOSION : null,
+                    category.kind, "tacz_ammo_mapping",
+                    "tacz:bullet", ammo, gun);
         }
 
         Optional<CgmProjectileContext> cgmContext = CgmProjectileContext.inspect(source);
